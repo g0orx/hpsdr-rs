@@ -6,7 +6,9 @@ name: Linux packages
 # attaches them to that GitHub release. The RPM is then installed and
 # its libraries checked on real Fedora and openSUSE Tumbleweed
 # containers, and the .deb on Debian 12 and 13 (also Raspberry Pi OS
-# Bookworm's and Trixie's bases) and Ubuntu 24.04.
+# Bookworm's and Trixie's bases) and Ubuntu 24.04. A separate arm64
+# .deb is built on Debian 11 Bullseye for the ANAN G2's Pi
+# (build-bullseye).
 #
 # Built on Ubuntu 22.04 on purpose: both formats need a glibc at least
 # as new as the build machine's, so the oldest supported runner gives
@@ -81,6 +83,76 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
 
+  # The ANAN G2's own Raspberry Pi (Saturn XDMA, src/saturn): Debian 11
+  # Bullseye, arm64, glibc 2.31 -- older than the Ubuntu 22.04 build
+  # above needs (2.35), and G2 owners can't upgrade it without breaking
+  # the G2's own software (REAL REPORT 2026-11-29 from a G2 tester). So
+  # a .deb built in a Bullseye container: hpsdr-rs_<version>-1~bullseye_
+  # arm64.deb (~ sorts it below the ordinary -1 on any upgrade).
+  build-bullseye:
+    runs-on: ubuntu-24.04-arm
+    container: debian:bullseye
+    steps:
+      # Before checkout: git, so it's a real checkout (build.rs reads the
+      # commit), and curl for the Rust installer.
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y git curl ca-certificates build-essential pkg-config libfftw3-dev libasound2-dev file libxkbcommon0 libxkbcommon-x11-0
+
+      - uses: actions/checkout@v4
+
+      # The container runs as root over a checkout the runner owns.
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+
+      - name: Build web client
+        run: crates/hpsdr-remote/build-web.sh
+
+      # As the build job's .deb: portable hpsdr-rs, and hpsdr-remote on
+      # its own.
+      - name: Build .deb
+        run: |
+          HPSDR_PORTABLE=1 cargo build --release
+          cargo build --release -p hpsdr-remote
+          cargo deb --no-build --deb-revision 1~bullseye
+
+      # GitHub release assets don't keep a ~ in a filename.
+      - name: Collect package
+        run: |
+          mkdir dist
+          for f in target/debian/*.deb; do
+            b=$(basename "$f")
+            mv "$f" "dist/$(echo "$b" | sed 's/~bullseye_arm64/_bullseye_arm64/')"
+          done
+          ls -l dist
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages-bullseye-ARM64
+          path: dist/*
+
+      - name: Install gh
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+          apt-get update
+          apt-get install -y gh
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+
   rpm-install-test:
     needs: build
     strategy:
@@ -111,7 +183,7 @@ jobs:
           if ldd /usr/bin/hpsdr-rs | grep 'not found'; then exit 1; fi
 
   deb-install-test:
-    needs: build
+    needs: [build, build-bullseye]
     strategy:
       fail-fast: false
       matrix:
@@ -130,6 +202,10 @@ jobs:
           - image: debian:13
             runner: ubuntu-24.04-arm
             artifact: linux-packages-ARM64
+          # The ANAN G2's Pi (build-bullseye).
+          - image: debian:bullseye
+            runner: ubuntu-24.04-arm
+            artifact: linux-packages-bullseye-ARM64
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     steps:
