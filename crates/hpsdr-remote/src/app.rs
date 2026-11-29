@@ -338,6 +338,9 @@ pub struct App {
     reconnect: bool,
     /// Audio output opened without a click: resume it on the next one.
     audio_needs_click: bool,
+    /// The page came back into view (audio.rs, Player::page_returned):
+    /// reopen the audio output on the next click, not just resume it.
+    audio_reopen: bool,
     /// The section of controls open over the spectrum in the compact
     /// layout, if any.
     section: Option<Section>,
@@ -439,6 +442,7 @@ impl App {
             notice: None,
             reconnect: false,
             audio_needs_click: false,
+            audio_reopen: false,
             section: None,
             layout: Layout::Auto,
             fullscreen: false,
@@ -1914,13 +1918,33 @@ impl eframe::App for App {
             self.audio_needs_click = true;
             self.notice = Some(("Reconnected after the browser's graphics reset: click if there's no audio".to_string(), self.now));
         }
+        if Player::page_returned() && self.player.is_some() {
+            // Worth a try without a tap (it's enough where the browser
+            // only suspended it); iOS needs the tap and a fresh output.
+            if let Some(player) = &self.player {
+                player.resume();
+            }
+            self.audio_needs_click = true;
+            self.audio_reopen = true;
+            self.notice = Some(("Tap if there's no audio".to_string(), self.now));
+        }
         if self.audio_needs_click
             && ui.input(|i| {
                 i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
             })
         {
             self.audio_needs_click = false;
-            if let Some(player) = &self.player {
+            if std::mem::take(&mut self.audio_reopen) {
+                // The old output's AudioContext is closed when it's dropped.
+                self.player = None;
+                match Player::open() {
+                    Ok(p) => {
+                        self.player = Some(p);
+                        self.apply_gain();
+                    }
+                    Err(e) => self.audio_error = Some(e),
+                }
+            } else if let Some(player) = &self.player {
                 player.resume();
             }
         }

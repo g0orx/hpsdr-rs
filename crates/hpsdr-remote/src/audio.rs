@@ -291,6 +291,26 @@ impl Player {
         let _ = self._stream.play();
     }
 
+    /// True once each time the page comes back into view after being
+    /// hidden (another app, another tab). Always false natively.
+    ///
+    /// REAL REPORT 2026-11-29, iPad Safari: switch to another app and back,
+    /// and the audio stays silent; fine on Android Chrome. iOS interrupts
+    /// the page's AudioContext while it's hidden and doesn't start it
+    /// again, and a resume needs a tap. So on the way back, App reopens
+    /// the output on the next tap (a fresh AudioContext: the old one is
+    /// closed when the old Player is dropped).
+    pub fn page_returned() -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            web::page_returned()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+
     /// Seconds buffered, for the status line.
     pub fn buffered_s(&self) -> f32 {
         let j = self.jitter.lock().unwrap();
@@ -299,6 +319,32 @@ impl Player {
         } else {
             j.buf.len() as f32 / j.rate as f32
         }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    static RETURNED: AtomicBool = AtomicBool::new(false);
+    static INSTALL: Once = Once::new();
+
+    pub fn page_returned() -> bool {
+        INSTALL.call_once(|| {
+            let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
+            let on_change = Closure::<dyn FnMut()>::new(|| {
+                if web_sys::window().and_then(|w| w.document()).is_some_and(|d| !d.hidden()) {
+                    RETURNED.store(true, Ordering::Relaxed);
+                }
+            });
+            let _ = document.add_event_listener_with_callback("visibilitychange", on_change.as_ref().unchecked_ref());
+            on_change.forget();
+        });
+        RETURNED.swap(false, Ordering::Relaxed)
     }
 }
 
