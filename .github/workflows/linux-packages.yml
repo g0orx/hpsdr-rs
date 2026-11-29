@@ -95,9 +95,13 @@ jobs:
     steps:
       # Before checkout: git, so it's a real checkout (build.rs reads the
       # commit), and curl for the Rust installer.
+      # Bullseye's support has ended: deb.debian.org's packages for it are
+      # going (404s, 2026-11-29), archive.debian.org has them all.
       - name: Install build dependencies
         run: |
-          apt-get update
+          printf '%s\n' 'deb http://archive.debian.org/debian bullseye main' 'deb http://archive.debian.org/debian bullseye-updates main' 'deb http://archive.debian.org/debian-security bullseye-security main' > /etc/apt/sources.list
+          rm -f /etc/apt/sources.list.d/debian.sources
+          apt-get -o Acquire::Check-Valid-Until=false update
           apt-get install -y git curl ca-certificates build-essential pkg-config libfftw3-dev libasound2-dev file libxkbcommon0 libxkbcommon-x11-0
 
       - uses: actions/checkout@v4
@@ -215,7 +219,11 @@ jobs:
 
       - name: Install .deb
         run: |
-          apt-get update
+          if grep -q bullseye /etc/os-release; then
+            printf '%s\n' 'deb http://archive.debian.org/debian bullseye main' 'deb http://archive.debian.org/debian bullseye-updates main' 'deb http://archive.debian.org/debian-security bullseye-security main' > /etc/apt/sources.list
+            rm -f /etc/apt/sources.list.d/debian.sources
+          fi
+          apt-get -o Acquire::Check-Valid-Until=false update
           apt-get install -y ./*.deb
 
       - name: Check installed files and libraries
