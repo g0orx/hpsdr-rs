@@ -307,7 +307,7 @@ open one at a time from a toolbar of large buttons under the spectrum:
 - **DSP** -- NB, NR, SNB, ANF, APF (in CW), TNF and BIN, then on a
   second line AGC, AGC Gain with its Auto button, and RX Attenuation.
 - **TX** -- the transmit row: Tune, Two Tone, CW messages, RIT and XIT.
-- **Menu** -- **Settings...**, **Add Receiver**, [**Power**](#power-and-stopping) and **Stop**, CW Decode, PSK
+- **Menu** -- **Settings...**, **Add Receiver** and **Stop**, CW Decode, PSK
   Beacon and DATV when they apply, and the rigctl/TCI/CAT/Web status and
   **Record**.
 - **MOX**, on the right.
@@ -749,7 +749,8 @@ Below the meter:
 
 ## Power and Stopping
 
-**Power**, beside **Stop** (in the compact layout, in **Menu**), switches
+**Power**, beside **Stop** (in the compact layout, beside **Duplex** under
+VFO-A, so it's always on screen), switches
 the radio on and off without leaving this window -- as Thetis's Power
 button. Green means on. Off:
 

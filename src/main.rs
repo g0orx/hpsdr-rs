@@ -7457,6 +7457,9 @@ impl eframe::App for HpsdrApp {
                                     if !compact && vfo_extra_toggles(ui, connected) {
                                         settings_changed = true;
                                     }
+                                    if compact {
+                                        power_button(ui, connected);
+                                    }
                                 });
                             });
 
@@ -7553,7 +7556,7 @@ impl eframe::App for HpsdrApp {
                             // popup.
                             if !compact {
                                 ui.add_space(12.0);
-                                ui.vertical(|ui| station_buttons(ui, connected, &mut stop_clicked));
+                                ui.vertical(|ui| station_buttons(ui, connected, &mut stop_clicked, true));
                             }
 
                             (freq_label, vfo_b_label)
@@ -8268,7 +8271,7 @@ impl eframe::App for HpsdrApp {
                     compact_or_inline(ui, compact, "Menu", &mut popup_closed, |ui| {
                     if compact {
                         ui.horizontal_wrapped(|ui| {
-                            station_buttons(ui, connected, &mut stop_clicked);
+                            station_buttons(ui, connected, &mut stop_clicked, false);
                             if vfo_extra_toggles(ui, connected) {
                                 settings_changed = true;
                             }
@@ -16324,7 +16327,30 @@ fn vfo_extra_toggles(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool 
 
 /// Settings..., Add Receiver and Stop -- beside the VFOs, or in the compact
 /// layout's Menu popup.
-fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_clicked: &mut bool) {
+/// The Power button (see set_power): green while the radio is running.
+/// Beside Stop, or in the compact layout beside Duplex (a real request:
+/// in Menu it took an extra tap to find).
+fn power_button(ui: &mut egui::Ui, connected: &mut ConnectedState) {
+    if !power_supported(connected.device.board) {
+        return;
+    }
+    let on = connected.session.is_powered();
+    let (fill, text) = toggle_colours(ui, on.then_some(egui::Color32::from_rgb(40, 140, 40)));
+    if ui
+        .add(egui::Button::new(egui::RichText::new("Power").color(text)).fill(fill))
+        .on_hover_text(if on {
+            "Power off: stop the radio's receive and transmit, keeping this window and the \
+             rigctl/TCI/CAT/web servers running (TCI's stop does the same)"
+        } else {
+            "Power on: start the radio again (TCI's start does the same)"
+        })
+        .clicked()
+    {
+        set_power(connected, !on);
+    }
+}
+
+fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_clicked: &mut bool, show_power: bool) {
     if ui.button("Settings...").clicked() {
         connected.show_settings_window = !connected.show_settings_window;
     }
@@ -16342,22 +16368,9 @@ fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_click
     } else {
         ui.weak(format!("All {max} receivers active"));
     }
-    // Power (see set_power): green while the radio is running.
-    if power_supported(connected.device.board) {
-        let on = connected.session.is_powered();
-        let (fill, text) = toggle_colours(ui, on.then_some(egui::Color32::from_rgb(40, 140, 40)));
-        if ui
-            .add(egui::Button::new(egui::RichText::new("Power").color(text)).fill(fill))
-            .on_hover_text(if on {
-                "Power off: stop the radio's receive and transmit, keeping this window and the \
-                 rigctl/TCI/CAT/web servers running (TCI's stop does the same)"
-            } else {
-                "Power on: start the radio again (TCI's start does the same)"
-            })
-            .clicked()
-        {
-            set_power(connected, !on);
-        }
+    // Compact: Power is beside Duplex instead, always on screen.
+    if show_power {
+        power_button(ui, connected);
     }
     // Moved here from under the spectrum (2026-11-11, real request).
     if ui.button("Stop").clicked() {
