@@ -251,6 +251,8 @@ pub struct ControlRequests {
     pub vfo_b_lock: Option<bool>,
     /// vfo_sync_ex, as the Sync button.
     pub vfo_sync: Option<bool>,
+    /// start / stop, as the Power button (Thetis's Power).
+    pub power: Option<bool>,
 }
 
 /// The radio's RX front end as TCI's rx_step_att_ex has it: attenuation,
@@ -309,6 +311,10 @@ pub struct TxInfo {
     pub vfo_a_lock: bool,
     pub vfo_b_lock: bool,
     pub vfo_sync: bool,
+    /// The Power button is off -- for TCI's start/stop. Off rather than
+    /// on so the default (no TxInfo yet) reports the radio running, as
+    /// the connect handshake's start; says.
+    pub power_off: bool,
 }
 
 /// The saved TX profiles' names and the one chosen ("" for none), for
@@ -437,6 +443,12 @@ impl RemoteShare {
 
     pub fn request_vfo_sync(&self, on: bool) {
         self.control.lock().unwrap().vfo_sync = Some(on);
+    }
+
+    /// TCI's start/stop: the Power button (not TX power -- see
+    /// request_power).
+    pub fn request_power_on(&self, on: bool) {
+        self.control.lock().unwrap().power = Some(on);
     }
 
     pub fn request_tx_profile(&self, name: &str) {

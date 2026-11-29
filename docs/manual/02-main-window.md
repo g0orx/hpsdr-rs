@@ -307,7 +307,7 @@ open one at a time from a toolbar of large buttons under the spectrum:
 - **DSP** -- NB, NR, SNB, ANF, APF (in CW), TNF and BIN, then on a
   second line AGC, AGC Gain with its Auto button, and RX Attenuation.
 - **TX** -- the transmit row: Tune, Two Tone, CW messages, RIT and XIT.
-- **Menu** -- **Settings...**, **Add Receiver** and **Stop**, CW Decode, PSK
+- **Menu** -- **Settings...**, **Add Receiver**, [**Power**](#power-and-stopping) and **Stop**, CW Decode, PSK
   Beacon and DATV when they apply, and the rigctl/TCI/CAT/Web status and
   **Record**.
 - **MOX**, on the right.
@@ -747,7 +747,24 @@ Below the meter:
 
 ![TX power/SWR meter](images/02-tx-meter.png)
 
-## Stopping
+## Power and Stopping
+
+**Power**, beside **Stop** (in the compact layout, in **Menu**), switches
+the radio on and off without leaving this window -- as Thetis's Power
+button. Green means on. Off:
+
+- The radio is told to stop sending, and nothing more is sent to it;
+  anything transmitting (MOX, Tune, Two Tone, CW) stops, and nothing can
+  key it until it's on again.
+- The window, your settings, extra receiver windows and the rigctl, TCI,
+  CAT and web servers all stay, with their clients still connected. The
+  waterfall says **Power off**.
+- Press **Power** again to start the radio, with everything as it was.
+
+A TCI client can do the same with `start` and `stop` (see [Settings:
+Network](11-settings-network.md#tci-transceiver-control-interface)), and
+Discover's **Start powered off** opens a radio with Power off. Power isn't
+available for an [Ozy](19-ozy-usb.md).
 
 The **Stop** button, under **Settings...** and **Add Receiver** at the top
 of the window, disconnects from the radio

@@ -139,6 +139,12 @@ streaming), both directly and through TCI Remote Compactor.
     edges, signed as `rx_filter_band`'s.
   - `app_ex:hpsdr-rs,<version>`, sent after `protocol:` at connect, so a
     client can tell hpsdr-rs apart from Thetis.
+  - `start` and `stop` -- the main window's
+    [Power](02-main-window.md#power-and-stopping), as Thetis's: the radio
+    starts or stops, with the TCI server and its clients staying
+    connected. Clients are sent `start;` or `stop;` when it changes, and
+    `stop;` after `ready;` at connect while it's off. A web client
+    connected without a password can't use them.
 - **Sensors** (`rx_sensors_enable` / `tx_sensors_enable`, as Thetis):
   while receiving, the S-meter level, its running average and the
   strongest spectrum bin (`rx_sensors`, `rx_channel_sensors`,

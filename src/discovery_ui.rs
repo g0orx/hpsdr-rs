@@ -57,7 +57,9 @@ fn effective_path_label(explicit: &Option<String>, default: fn() -> Option<std::
 pub enum DiscoveryAction {
     None,
     Cancelled,
-    Start(Device),
+    /// Start this radio; the bool is whether it's powered on (false:
+    /// "Start powered off", see Autostart::powered_off).
+    Start(Device, bool),
 }
 
 pub struct DiscoveryWindow {
@@ -139,6 +141,11 @@ struct Autostart {
     enabled: bool,
     /// The radio last started from this window.
     mac: Option<[u8; 6]>,
+    /// "Start powered off": Start (and Autostart, then labelled Auto
+    /// select) opens the radio with the main window's Power off, e.g. for
+    /// a remote station whose TCI client sends start; when it wants it.
+    #[serde(default)]
+    powered_off: bool,
 }
 
 fn autostart_path() -> Option<std::path::PathBuf> {
@@ -389,16 +396,23 @@ impl DiscoveryWindow {
                 // found and available, select it and start it after
                 // AUTOSTART_DELAY.
                 if self.autostart_armed && self.autostart.enabled {
-                    let found = self.autostart.mac.and_then(|mac| {
-                        devices_snapshot.iter().position(|d| d.mac == mac && device_available(d))
-                    });
+                    let found = match self.autostart.mac {
+                        Some(mac) => devices_snapshot.iter().position(|d| d.mac == mac && device_available(d)),
+                        // No radio remembered yet (ticked before any was
+                        // started): the only one found, once discovery
+                        // has finished, if it's available.
+                        None if !discovering && devices_snapshot.len() == 1 => {
+                            devices_snapshot.iter().position(device_available)
+                        }
+                        None => None,
+                    };
                     if let Some(i) = found {
                         self.selected = Some(i);
                         let at = *self.autostart_at.get_or_insert_with(|| Instant::now() + AUTOSTART_DELAY);
                         if Instant::now() >= at {
                             self.autostart_armed = false;
                             self.autostart_at = None;
-                            action = DiscoveryAction::Start(devices_snapshot[i]);
+                            action = DiscoveryAction::Start(devices_snapshot[i], !self.autostart.powered_off);
                         } else {
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                         }
@@ -537,7 +551,7 @@ impl DiscoveryWindow {
                             }
                             if row_double_clicked && available {
                                 self.selected = Some(i);
-                                action = DiscoveryAction::Start(*dev);
+                                action = DiscoveryAction::Start(*dev, !self.autostart.powered_off);
                             }
 
                             ui.end_row();
@@ -639,7 +653,7 @@ impl DiscoveryWindow {
 
                     if ui.add_enabled(can_start, egui::Button::new("Start")).clicked() {
                         if let Some(dev) = self.selected.and_then(|i| devices_snapshot.get(i)) {
-                            action = DiscoveryAction::Start(*dev);
+                            action = DiscoveryAction::Start(*dev, !self.autostart.powered_off);
                         }
                     }
 
@@ -656,13 +670,20 @@ impl DiscoveryWindow {
                             Some(d) => format!("{:?} {:02X?}", d.board, mac),
                             None => format!("{mac:02X?}"),
                         })
-                        .unwrap_or_else(|| "the radio you start next".to_string());
+                        .unwrap_or_else(|| "the radio you start next, or the only one found".to_string());
+                    // Powered off, Autostart only opens the radio: Auto
+                    // select.
+                    let (auto_label, auto_does) = if self.autostart.powered_off {
+                        ("Auto select", "open the radio last started here, powered off,")
+                    } else {
+                        ("Autostart", "start the radio last started here")
+                    };
                     if ui
-                        .checkbox(&mut self.autostart.enabled, "Autostart")
+                        .checkbox(&mut self.autostart.enabled, auto_label)
                         .on_hover_text(format!(
-                            "When hpsdr-rs starts, start the radio last started here ({last}) by \
-                             itself, {} seconds after it's found. Clicking the list or \
-                             Rediscover stops it for this time.",
+                            "When hpsdr-rs starts, {auto_does} ({last}) by itself, {} seconds \
+                             after it's found. Clicking the list or Rediscover stops it for this \
+                             time.",
                             AUTOSTART_DELAY.as_secs()
                         ))
                         .changed()
@@ -678,9 +699,21 @@ impl DiscoveryWindow {
                         }
                         self.autostart.save();
                     }
+                    if ui
+                        .checkbox(&mut self.autostart.powered_off, "Start powered off")
+                        .on_hover_text(
+                            "Open the radio with Power off in the main window: nothing is \
+                             received or sent until Power (or a TCI client's start) turns it on. \
+                             The rigctl/TCI/CAT/web servers start as usual.",
+                        )
+                        .changed()
+                    {
+                        self.autostart.save();
+                    }
                     if let Some(at) = self.autostart_at {
                         let left = at.saturating_duration_since(Instant::now()).as_secs_f32().ceil();
-                        ui.label(format!("Starting in {left:.0} s"));
+                        let what = if self.autostart.powered_off { "Opening" } else { "Starting" };
+                        ui.label(format!("{what} in {left:.0} s"));
                     }
 
                     ui.separator();
@@ -785,7 +818,7 @@ impl DiscoveryWindow {
 
         // The radio started (by Start, a double-click or Autostart) is the
         // one Autostart starts next time.
-        if let DiscoveryAction::Start(dev) = &action {
+        if let DiscoveryAction::Start(dev, _) = &action {
             if self.autostart.mac != Some(dev.mac) {
                 self.autostart.mac = Some(dev.mac);
                 self.autostart.save();

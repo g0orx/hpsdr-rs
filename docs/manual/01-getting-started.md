@@ -82,10 +82,19 @@ its MAC address) **Available**, it's selected and started 3 seconds
 later -- the line beside the tick box counts down. Useful for a radio
 with its own dedicated computer, such as a Raspberry Pi in a front
 panel. Ticking it with a radio selected makes that the one; after that,
-whichever radio you start is the one used next time. It only happens
-when hpsdr-rs starts, not when you come back here with **Stop**, and
-clicking the list, **Rediscover** or unticking it during the countdown
-stops it that time. It's kept on this computer, not per radio.
+whichever radio you start is the one used next time. Ticked with no radio
+known yet, it starts the radio if discovery finds just one. It only
+happens when hpsdr-rs starts, not when you come back here with **Stop**,
+and clicking the list, **Rediscover** or unticking it during the
+countdown stops it that time. It's kept on this computer, not per radio.
+
+**Start powered off**, next to it, makes **Start** (and a double-click)
+open the radio with the main window's [Power](02-main-window.md#power-and-stopping)
+off: the main window and the rigctl/TCI/CAT/web servers come up, but the
+radio isn't started until you press **Power**, or a TCI client sends
+`start`. With it ticked, Autostart is called **Auto select**, since it
+opens the radio rather than starting it -- e.g. for a remote station,
+whose TCI client turns the radio on when it wants it.
 
 **Rediscover** clears the current list and scans again -- useful if your
 radio was slow to respond or you just powered it on.

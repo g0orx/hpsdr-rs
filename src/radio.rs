@@ -230,6 +230,9 @@ pub struct RadioSettings {
     pub frequency_hz: u32,
     pub sample_rate: u32,
     pub receivers: u8,
+    /// RadioSession::powered's starting value: false (Discover's "Start
+    /// powered off") connects without starting a network radio streaming.
+    pub powered: bool,
     /// PureSignal's INITIAL on/off state for this session. The 2 extra
     /// "feedback" pseudo-receivers it needs (TX-DAC loopback + off-air RX
     /// feedback) are reserved unconditionally now, regardless of this
@@ -324,6 +327,7 @@ impl Default for RadioSettings {
             frequency_hz: 7_100_000, // 40m, arbitrary sensible default
             sample_rate: 48_000,
             receivers: 1, // hardcoded single-receiver for this first version
+            powered: true,
             puresignal_enabled: false,
             puresignal_reserve: true,
             // Non-zero rather than 0dB -- see RadioSession::rx_attenuation's
@@ -1387,6 +1391,16 @@ pub struct RadioSession {
     /// An ANAN G2 through XDMA (see P2Socket): the stop goes to it, and
     /// closes it, rather than to a network address.
     saturn: Option<Arc<crate::saturn::SaturnLink>>,
+    /// The main window's Power (and TCI's start/stop, as Thetis's Power):
+    /// off, the radio is told to stop sending and nothing more is sent to
+    /// it, but this session -- and so the window, the DSP and the
+    /// rigctl/TCI/CAT servers -- stays. Read live by the network sender
+    /// loops (sender_loop, p2_sender_loop, p2_tx_iq_loop,
+    /// p2_rx_audio_loop): on going off they send the stop, on coming back
+    /// the start. USB radios are paused and restarted by main.rs
+    /// (set_power) through stop_usb_sdr_threads and their restarts.
+    /// RadioSettings::powered is the value a session starts with.
+    pub powered: Arc<AtomicBool>,
     /// `pub` so main.rs's About tab can show the firmware versions read
     /// at connect time.
     pub ozy_versions: Option<crate::ozy::OzyVersions>,
@@ -1623,6 +1637,12 @@ impl RadioSession {
     /// release invalidates whatever delayed-drop the previous one
     /// scheduled, so only the LAST key-up's timer ever actually fires.
     pub fn set_mox(&self, on: bool) {
+        // Powered off (see RadioSession::powered): never keyed. CAT, MIDI
+        // and the remote servers write `mox` themselves; main.rs drops
+        // those each frame, and nothing reaches the radio meanwhile.
+        if on && !self.powered.load(Ordering::Relaxed) {
+            return;
+        }
         let generation = self.mox_tail_generation.fetch_add(1, Ordering::Relaxed) + 1;
         if on {
             self.mox.store(true, Ordering::Relaxed);
@@ -1645,6 +1665,19 @@ impl RadioSession {
 
     pub fn mox_active(&self) -> bool {
         self.mox.load(Ordering::Relaxed)
+    }
+
+    /// Network radios' Power -- see RadioSession::powered. Unkeys first,
+    /// as `stop` does. USB radios are paused/restarted by the caller.
+    pub fn set_powered(&self, on: bool) {
+        if !on {
+            self.force_mox_off();
+        }
+        self.powered.store(on, Ordering::SeqCst);
+    }
+
+    pub fn is_powered(&self) -> bool {
+        self.powered.load(Ordering::Relaxed)
     }
 
     /// Immediately drops MOX, bypassing `tx_tail_delay_ms` entirely
@@ -2165,23 +2198,29 @@ fn start_protocol1(
     // matches `active_receiver_count`'s own initial value, so preconfig
     // and the ongoing stream agree on the receiver count from the very
     // first packet, not just the sync bit.
-    p1_send_preconfig_and_start(
-        &socket,
-        ps_wire_total,
-        initial_active_receivers as u8,
-        settings.frequency_hz,
-        settings.sample_rate,
-        matches!(device.board, Boards::HermesLite | Boards::HermesLite2),
-        rx_attenuation.load(Ordering::Relaxed) as u8,
-        ps_tx_attenuation.load(Ordering::Relaxed) as u8,
-        device.adcs,
-        settings.diversity_enabled,
-        puresignal_enabled.load(Ordering::Relaxed),
-        &tx_iq,
-        mic_ptt_enabled.load(Ordering::Relaxed),
-        mic_bias_enabled.load(Ordering::Relaxed),
-        mic_ptt_on_tip.load(Ordering::Relaxed),
-    )?;
+    //
+    // Powered off (Discover's "Start powered off"): not started at all;
+    // sender_loop sends this burst when Power comes on.
+    let powered = Arc::new(AtomicBool::new(settings.powered));
+    if settings.powered {
+        p1_send_preconfig_and_start(
+            &socket,
+            ps_wire_total,
+            initial_active_receivers as u8,
+            settings.frequency_hz,
+            settings.sample_rate,
+            matches!(device.board, Boards::HermesLite | Boards::HermesLite2),
+            rx_attenuation.load(Ordering::Relaxed) as u8,
+            ps_tx_attenuation.load(Ordering::Relaxed) as u8,
+            device.adcs,
+            settings.diversity_enabled,
+            puresignal_enabled.load(Ordering::Relaxed),
+            &tx_iq,
+            mic_ptt_enabled.load(Ordering::Relaxed),
+            mic_bias_enabled.load(Ordering::Relaxed),
+            mic_ptt_on_tip.load(Ordering::Relaxed),
+        )?;
+    }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let iq_buffers: Vec<Arc<Mutex<VecDeque<IqSample>>>> = (0..real_receivers)
@@ -2258,6 +2297,7 @@ fn start_protocol1(
     let hl2_io_board = Arc::new(Hl2IoBoardShared::default());
     let sender_hl2_io_board = Arc::clone(&hl2_io_board);
     let sender_rx_frequency = Arc::clone(&rx_frequency_hz);
+    let sender_powered = Arc::clone(&powered);
     let sender_thread = thread::spawn(move || {
         sender_loop(
             sender_socket,
@@ -2300,6 +2340,7 @@ fn start_protocol1(
             sender_charly25_preamp2,
             sender_hl2_io_board,
             sender_rx_frequency,
+            sender_powered,
             sender_stop,
         );
     });
@@ -2437,6 +2478,7 @@ fn start_protocol1(
         stop_socket,
         is_ozy: false,
         saturn: None,
+        powered,
         ozy_versions: None,
         ozy_atlas: None,
         ozy_i2c_thread: None,
@@ -2803,6 +2845,7 @@ fn start_protocol1_ozy_usb(
         stop_socket: UdpSocket::bind(("0.0.0.0", 0))?,
         is_ozy: true,
         saturn: None,
+        powered: Arc::new(AtomicBool::new(true)),
         ozy_versions: Some(ozy_versions),
         ozy_atlas: Some(ozy_atlas),
         ozy_i2c_thread: Some(i2c_thread),
@@ -3082,6 +3125,7 @@ fn start_rx888_usb(
         stop_socket: UdpSocket::bind(("0.0.0.0", 0))?,
         is_ozy: false,
         saturn: None,
+        powered: Arc::new(AtomicBool::new(true)),
         ozy_versions: None,
         ozy_atlas: None,
         ozy_i2c_thread: None,
@@ -3329,6 +3373,7 @@ fn start_usb_dongle(
         stop_socket: UdpSocket::bind(("0.0.0.0", 0))?,
         is_ozy: false,
         saturn: None,
+        powered: Arc::new(AtomicBool::new(true)),
         ozy_versions: None,
         ozy_atlas: None,
         ozy_i2c_thread: None,
@@ -5927,6 +5972,10 @@ fn sender_loop(
     // and transverter included).
     hl2_io_board: Arc<Hl2IoBoardShared>,
     rx_frequency_hz: Arc<AtomicU64>,
+    // See RadioSession::powered: watched for changes as diversity_enabled
+    // is -- off sends Stop and then nothing, on replays the
+    // preconfig+Start burst.
+    powered: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     let mut seq: u32 = 0;
@@ -5962,8 +6011,57 @@ fn sender_loop(
     // call, before this thread even existed).
     let mut last_diversity_enabled = diversity_enabled.load(Ordering::Relaxed);
     let mut last_puresignal_enabled = puresignal_enabled.load(Ordering::Relaxed);
+    // See RadioSession::powered. Initialized from the current value, as
+    // the two above: start_protocol1 already sent (or, powered off,
+    // didn't send) the start burst.
+    let mut last_powered = powered.load(Ordering::Relaxed);
 
     while !stop.load(Ordering::Relaxed) {
+        let now_powered = powered.load(Ordering::Relaxed);
+        if now_powered != last_powered {
+            if now_powered {
+                // Power on: the same preconfig+Start burst the session
+                // starts with, with the settings as they are now.
+                let receivers_fallback = (active_receiver_count.load(Ordering::Relaxed) as u8).max(1);
+                let _ = p1_send_preconfig_and_start(
+                    &socket,
+                    ps_wire_total,
+                    receivers_fallback,
+                    frequency_hz.load(Ordering::Relaxed),
+                    sample_rate.load(Ordering::Relaxed),
+                    is_hermes_lite,
+                    rx_attenuation.load(Ordering::Relaxed) as u8,
+                    ps_tx_attenuation.load(Ordering::Relaxed) as u8,
+                    num_adcs,
+                    diversity_enabled.load(Ordering::Relaxed),
+                    puresignal_enabled.load(Ordering::Relaxed),
+                    &tx_iq,
+                    mic_ptt_enabled.load(Ordering::Relaxed),
+                    mic_bias_enabled.load(Ordering::Relaxed),
+                    mic_ptt_on_tip.load(Ordering::Relaxed),
+                );
+                next_send = Instant::now(); // resync pacing after the burst
+            } else {
+                // Power off: Stop, as RadioSession::send_stop_command.
+                let mut stop_pkt = [0u8; 64];
+                stop_pkt[0] = 0xEF;
+                stop_pkt[1] = 0xFE;
+                stop_pkt[2] = 0x04;
+                stop_pkt[3] = 0x00;
+                let _ = socket.send(&stop_pkt);
+            }
+            last_powered = now_powered;
+        }
+        if !now_powered {
+            // Nothing to send while off. Diversity/PureSignal changed now
+            // are in the burst that powers it on, so not replayed here.
+            last_diversity_enabled = diversity_enabled.load(Ordering::Relaxed);
+            last_puresignal_enabled = puresignal_enabled.load(Ordering::Relaxed);
+            tx_iq.lock().unwrap().clear();
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+
         let now_diversity_enabled = diversity_enabled.load(Ordering::Relaxed);
         if now_diversity_enabled != last_diversity_enabled {
             // Diversity was just toggled live (RadioSession::
@@ -6302,6 +6400,8 @@ fn p2_rx_audio_loop(
     send_rx_audio_to_radio: Arc<AtomicBool>,
     rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
     cw_mode_active: Arc<AtomicBool>,
+    // See RadioSession::powered: nothing is sent while off.
+    powered: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     let mut seq: u32 = 0;
@@ -6341,7 +6441,7 @@ fn p2_rx_audio_loop(
             warmed_up = false;
             continue;
         }
-        if mox_on || !send_rx_audio_to_radio.load(Ordering::Relaxed) {
+        if mox_on || !send_rx_audio_to_radio.load(Ordering::Relaxed) || !powered.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(20));
             next_send = Instant::now();
             warmed_up = false;
@@ -7515,6 +7615,9 @@ fn start_protocol2(
     let sender_diversity_enabled = Arc::clone(&diversity_enabled);
     // Live -- see RadioSession::puresignal_enabled's doc comment.
     let sender_puresignal_enabled = Arc::clone(&puresignal_enabled);
+    // See RadioSession::powered.
+    let powered = Arc::new(AtomicBool::new(settings.powered));
+    let sender_powered = Arc::clone(&powered);
     let sender_thread = thread::spawn(move || {
         p2_sender_loop(
             sender_socket,
@@ -7550,6 +7653,7 @@ fn start_protocol2(
             sender_mic_ptt_on_tip,
             sender_filter_board,
             sender_diversity_enabled,
+            sender_powered,
             sender_stop,
         );
     });
@@ -7568,6 +7672,7 @@ fn start_protocol2(
     let rx_audio_send_flag = Arc::clone(&send_rx_audio_to_radio);
     let rx_audio_buffer = Arc::clone(&rx_audio_to_radio);
     let rx_audio_cw_mode_active = Arc::clone(&cw_mode_active);
+    let rx_audio_powered = Arc::clone(&powered);
     let rx_audio_thread = thread::spawn(move || {
         p2_rx_audio_loop(
             rx_audio_socket,
@@ -7576,6 +7681,7 @@ fn start_protocol2(
             rx_audio_send_flag,
             rx_audio_buffer,
             rx_audio_cw_mode_active,
+            rx_audio_powered,
             rx_audio_stop,
         );
     });
@@ -7717,6 +7823,7 @@ fn start_protocol2(
         stop_socket,
         is_ozy: false,
         saturn,
+        powered,
         ozy_versions: None,
         ozy_atlas: None,
         ozy_i2c_thread: None,
@@ -8511,6 +8618,10 @@ fn p2_sender_loop(
     // RadioSession::set_diversity_enabled (bump active_receiver_count,
     // spawn/stop the combiner) already covers the rest.
     diversity_enabled: Arc<AtomicBool>,
+    // See RadioSession::powered. Off: one High Priority packet with the
+    // run bit clear (as RadioSession::send_stop_command), then nothing;
+    // on: the normal packets, whose run bit starts the radio again.
+    powered: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     let mut general_seq: u32 = 0;
@@ -8562,8 +8673,27 @@ fn p2_sender_loop(
     // streaming that many concurrent DDCs despite advertising support
     // for them in its discovery reply).
     let mut last_logged_active: Option<usize> = None;
+    // Powered off from the start (Discover's "Start powered off"): the
+    // radio was never started, so there's nothing to stop.
+    let mut last_powered = powered.load(Ordering::Relaxed);
 
     while !stop.load(Ordering::Relaxed) {
+        let now_powered = powered.load(Ordering::Relaxed);
+        if now_powered != last_powered {
+            if !now_powered {
+                let pkt = [0u8; P2_PACKET_SIZE]; // seq 0, run bit clear
+                let _ = socket.send_to(&pkt, (radio_ip, P2_HIGH_PRIORITY_PORT));
+            }
+            // On: send everything at once, rather than at the next
+            // keepalive.
+            next_keepalive = Instant::now();
+            last_powered = now_powered;
+        }
+        if !now_powered {
+            hp_request.store(false, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
         let due_for_keepalive = Instant::now() >= next_keepalive;
         let reactive_hp = hp_request.swap(false, Ordering::Relaxed);
         if !due_for_keepalive && !reactive_hp {

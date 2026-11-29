@@ -4746,8 +4746,12 @@ impl HpsdrApp {
 /// layout `RadioSession::start` negotiates once at connect time) is a
 /// true live toggle on both protocols now, same as Diversity already
 /// was -- see `RadioSession::puresignal_enabled`'s doc comment (radio.rs).
-fn connect_to_device(device: Device, cfg: &Config) -> Result<ConnectedState, String> {
+/// `powered`: false for Discover's "Start powered off" -- a network radio
+/// isn't started at all (RadioSettings::powered); a USB one is paused
+/// straight after (see set_power).
+fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<ConnectedState, String> {
     let mut settings = RadioSettings::default();
+    settings.powered = powered;
     // ROOT CAUSE FIX: this used to stay at RadioSettings::default()'s
     // hardcoded 7.1MHz here, with the real saved frequency only applied
     // afterward via a separate session.set_frequency(cfg.frequency_hz)
@@ -5931,7 +5935,7 @@ impl eframe::App for HpsdrApp {
 
         match &mut self.state {
             AppState::Discovering(window) => match window.show(ui) {
-                DiscoveryAction::Start(device) => {
+                DiscoveryAction::Start(device, powered) => {
                     let cfg = Config::load(device.mac);
                     // Move/resize the main window to wherever it was
                     // last left for THIS radio -- see
@@ -5955,8 +5959,17 @@ impl eframe::App for HpsdrApp {
                             g.width, g.height,
                         )));
                     }
-                    match connect_to_device(device, &cfg) {
-                        Ok(connected) => self.state = AppState::Connected(connected),
+                    match connect_to_device(device, &cfg, powered) {
+                        Ok(mut connected) => {
+                            if !powered {
+                                // A network radio was never started (its
+                                // session is already off, so this does
+                                // nothing); a USB one, whose session
+                                // always starts on, is paused now.
+                                set_power(&mut connected, false);
+                            }
+                            self.state = AppState::Connected(connected);
+                        }
                         Err(e) => self.state = AppState::Error(e),
                     }
                     // REAL REPORT (RPi 4, Autostart): the radio started but
@@ -6167,6 +6180,13 @@ impl eframe::App for HpsdrApp {
                         *web_tci_addr = connected.tci_addr.clone();
                     }
                 }
+                // Powered off: CAT, MIDI and the remote servers key `mox`
+                // themselves, not through RadioSession::set_mox; drop it.
+                // Nothing reaches the radio while off anyway.
+                if !connected.session.is_powered() && connected.session.mox_active() {
+                    connected.session.force_mox_off();
+                    connected.ptt_held = false;
+                }
                 // Remote clients: keep their band list current, and apply a
                 // band one of them has asked for, as its button here would.
                 if connected.tci_server.is_some() {
@@ -6220,6 +6240,7 @@ impl eframe::App for HpsdrApp {
                         vfo_a_lock: connected.vfo_a_lock,
                         vfo_b_lock: connected.vfo_b_lock,
                         vfo_sync: connected.vfo_sync,
+                        power_off: !connected.session.is_powered(),
                         mic_db: match &connected.tx_handle {
                             Some(tx) if connected.session.mox_active() => tx.display.lock().unwrap().mic_pk as f32,
                             _ => -200.0,
@@ -6396,6 +6417,9 @@ impl eframe::App for HpsdrApp {
                     if let Some(on) = control.vfo_sync {
                         set_vfo_sync(connected, on);
                         connected.settings_dirty.store(true, Ordering::Relaxed);
+                    }
+                    if let Some(on) = control.power {
+                        set_power(connected, on);
                     }
                     if let Some((low, high)) = control.tx_filter {
                         connected.tx_filter.set_passband(low, high);
@@ -9775,7 +9799,7 @@ impl eframe::App for HpsdrApp {
                                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                                 egui::Color32::WHITE,
                             );
-                        } else {
+                        } else if connected.session.is_powered() {
                             ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
                             ui.put(
                                 rect,
@@ -9783,6 +9807,20 @@ impl eframe::App for HpsdrApp {
                                     egui::RichText::new(wisdom_status_text())
                                         .color(egui::Color32::from_rgb(220, 60, 60)),
                                 ),
+                            );
+                        }
+                        // Powered off: say so over whatever the waterfall
+                        // last showed (or the empty pane).
+                        if !connected.session.is_powered() {
+                            if waterfall_texture_id.is_none() {
+                                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+                            }
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                POWER_OFF_TEXT,
+                                egui::FontId::proportional(18.0),
+                                egui::Color32::from_rgb(220, 60, 60),
                             );
                         }
                         if let Some(pos) = waterfall_click_resp.hover_pos() {
@@ -9884,7 +9922,9 @@ impl eframe::App for HpsdrApp {
                         // clearing once the waterfall starts rendering,
                         // unlike status_message which persists until
                         // something else overwrites it.
-                        if waterfall_texture_id.is_none() {
+                        if !connected.session.is_powered() {
+                            ui.colored_label(readable(ui, egui::Color32::from_rgb(220, 60, 60)), POWER_OFF_TEXT);
+                        } else if waterfall_texture_id.is_none() {
                             ui.colored_label(readable(ui, egui::Color32::from_rgb(220, 60, 60)), wisdom_status_text());
                         } else if let Some(msg) = &connected.status_message {
                             ui.weak(msg);
@@ -15144,7 +15184,7 @@ impl eframe::App for HpsdrApp {
                     manual_discovery(Arc::clone(&discovered), device.address.ip());
                     let device = discovered.lock().unwrap().first().copied().unwrap_or(device);
                     let cfg = Config::load(device.mac);
-                    self.state = match connect_to_device(device, &cfg) {
+                    self.state = match connect_to_device(device, &cfg, true) {
                         Ok(new_connected) => AppState::Connected(new_connected),
                         Err(e) => AppState::Error(e),
                     };
@@ -16301,6 +16341,23 @@ fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_click
         }
     } else {
         ui.weak(format!("All {max} receivers active"));
+    }
+    // Power (see set_power): green while the radio is running.
+    if power_supported(connected.device.board) {
+        let on = connected.session.is_powered();
+        let (fill, text) = toggle_colours(ui, on.then_some(egui::Color32::from_rgb(40, 140, 40)));
+        if ui
+            .add(egui::Button::new(egui::RichText::new("Power").color(text)).fill(fill))
+            .on_hover_text(if on {
+                "Power off: stop the radio's receive and transmit, keeping this window and the \
+                 rigctl/TCI/CAT/web servers running (TCI's stop does the same)"
+            } else {
+                "Power on: start the radio again (TCI's start does the same)"
+            })
+            .clicked()
+        {
+            set_power(connected, !on);
+        }
     }
     // Moved here from under the spectrum (2026-11-11, real request).
     if ui.button("Stop").clicked() {
@@ -19676,6 +19733,67 @@ fn spawn_extra_receiver(
     })))
 }
 
+/// Whether Power can be used with this radio. Not with an Ozy, whose USB
+/// stream has no stop and start of its own here.
+fn power_supported(board: Boards) -> bool {
+    board != Boards::Ozy
+}
+
+/// The main window's Power button (and TCI's start/stop, as Thetis's
+/// Power): off, the radio stops sending (see RadioSession::powered) and
+/// anything transmitting stops, but the window, its settings and the
+/// rigctl/TCI/CAT/web servers carry on; on, it starts again. Network
+/// radios start and stop in their sender loops; USB radios are paused and
+/// restarted here, as a sample rate change does.
+fn set_power(connected: &mut ConnectedState, on: bool) {
+    if connected.session.is_powered() == on || !power_supported(connected.device.board) {
+        return;
+    }
+    let usb = matches!(connected.device.board, Boards::Rx888 | Boards::RtlSdr | Boards::MsiSdr | Boards::Pluto);
+    if !on {
+        // As disarming TX: nothing may still be keyed or sending.
+        connected.session.set_powered(false);
+        connected.ptt_held = false;
+        if let Some(tx) = &connected.tx_handle {
+            tx.set_tune(false);
+            tx.set_two_tone(false);
+            if connected.cw_text_sending {
+                tx.stop_cw_text();
+            }
+        }
+        if let Some(prev) = connected.pre_tune_power_watts.take() {
+            connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
+        }
+        connected.tune_active = false;
+        connected.two_tone_active = false;
+        connected.cw_text_sending = false;
+        if usb {
+            connected.session.stop_usb_sdr_threads();
+        }
+        eprintln!("radio: power off");
+        return;
+    }
+    connected.session.set_powered(true);
+    let rate = connected.sample_rate;
+    if connected.device.board == Boards::Rx888 {
+        let firmware_path =
+            connected.rx888_firmware_path.clone().map(std::path::PathBuf::from).or_else(rx888::default_firmware_path);
+        match firmware_path {
+            Some(path) => {
+                if let Err(e) = connected.session.restart_rx888_at_rate(&path, rate) {
+                    eprintln!("RX-888: failed to restart streaming at power on: {e}");
+                }
+            }
+            None => eprintln!("RX-888: no firmware path available, cannot restart streaming"),
+        }
+    } else if usb {
+        if let Err(e) = connected.session.restart_dongle_at_rate(rate) {
+            eprintln!("{:?}: failed to restart streaming at power on: {e}", connected.device.board);
+        }
+    }
+    eprintln!("radio: power on");
+}
+
 fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
     let mode = connected.spectrum.mode();
     let width_hz = connected.spectrum.width_hz();
@@ -19863,7 +19981,11 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
     // presets (shouldn't happen -- the Sample Rate buttons only ever
     // offer supported presets for this board -- but corrected here
     // defensively regardless, same as start_rx888_usb's own fallback).
-    if connected.device.board == Boards::Rx888 {
+    //
+    // Powered off (see set_power): left paused -- Power on restarts it at
+    // the new rate.
+    let powered = connected.session.is_powered();
+    if connected.device.board == Boards::Rx888 && powered {
         let firmware_path =
             connected.rx888_firmware_path.clone().map(std::path::PathBuf::from).or_else(rx888::default_firmware_path);
         match firmware_path {
@@ -19877,7 +19999,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
             None => eprintln!("RX-888: no firmware path available, cannot restart streaming"),
         }
     }
-    if matches!(connected.device.board, Boards::RtlSdr | Boards::MsiSdr | Boards::Pluto) {
+    if matches!(connected.device.board, Boards::RtlSdr | Boards::MsiSdr | Boards::Pluto) && powered {
         match connected.session.restart_dongle_at_rate(new_rate) {
             Ok(actual_rate) => {
                 connected.sample_rate = actual_rate;
@@ -19992,6 +20114,10 @@ fn change_extra_receiver_sample_rate(rx: &mut ExtraReceiver, new_rate: u32) {
 /// REAL REPORT (2026-11-04, ANAN-8000DLE with a bad network connection)
 /// -- it showed that indefinitely, wisdom file present, because no IQ
 /// was arriving.
+/// Shown on the waterfall and under the spectrum while Power is off (see
+/// set_power).
+const POWER_OFF_TEXT: &str = "Power off -- press Power to start the radio";
+
 fn wisdom_status_text() -> String {
     const FALLBACK: &str = "Waiting for samples from the radio...";
     unsafe {

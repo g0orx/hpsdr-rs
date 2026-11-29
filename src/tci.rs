@@ -1086,6 +1086,11 @@ fn handle_client(
     for (_, msg) in vfo_lock_state(&remote_share.tx()) {
         send_logged(&mut ws, &logging, msg.into());
     }
+    // Powered off: the handshake's start; is followed by stop;, as Thetis
+    // sends its Power in the initial state (sendStartStop).
+    if remote_share.tx().power_off {
+        send_logged(&mut ws, &logging, "stop;".into());
+    }
     // Real values below where this project actually tracks the
     // underlying state (RIT/XIT, CTUN, AGC mode, noise blanker/
     // reduction, audio gain, filter passband, frequency/mode/dds).
@@ -2224,6 +2229,8 @@ fn live_state(
     out.extend(tx_profile_state(share));
     out.extend(vfo_lock_state(tx));
     out.extend(rx_att_state(tx));
+    // The Power button, as Thetis reports its Power to clients.
+    out.push(("start_stop".to_string(), power_message(tx).to_string()));
     out.extend(tx_frequency_state(rx_frequency_hz, vfo_b, xit_enabled, xit_offset_hz, share));
     out
 }
@@ -2346,6 +2353,15 @@ fn vfo_lock_state(tx: &crate::remote::TxInfo) -> Vec<(String, String)> {
 
 /// The TX filter's passband (see TxInfo::tx_filter) as
 /// tx_filter_band_ex:<low>,<high>; -- signed as rx_filter_band's.
+/// start; or stop;, for the Power button -- see live_state.
+fn power_message(tx: &crate::remote::TxInfo) -> &'static str {
+    if tx.power_off {
+        "stop;"
+    } else {
+        "start;"
+    }
+}
+
 fn tx_filter_message(tx: &crate::remote::TxInfo) -> String {
     format!("tx_filter_band_ex:{},{};", tx.tx_filter.0, tx.tx_filter.1)
 }
@@ -2721,6 +2737,9 @@ fn transmits(cmd: &str) -> bool {
     match name.as_str() {
         "trx" | "tune" | "drive" | "tune_drive" => args.nth(1).is_some(),
         "tx_profile_ex" | "tx_filter_band_ex" => args.next().is_some(),
+        // Not transmitting, but a listen-only client mustn't switch the
+        // radio off (or on) under the station either.
+        "start" | "stop" => true,
         hpsdr_proto::tx::MOX | hpsdr_proto::cw::KEY | hpsdr_proto::cw::KEYER => true,
         hpsdr_proto::state::SET => args.next() == Some(hpsdr_proto::tx::SET_POWER),
         n => n.starts_with(hpsdr_proto::cw::MACROS),
@@ -2735,6 +2754,13 @@ fn control_command(cmd: &str, share: &crate::remote::RemoteShare, params: &Mutex
     // vfo_swap_ex; -- no arguments at all, as the A<>B button.
     if name == "vfo_swap_ex" {
         share.request_vfo_swap();
+        return Some(None);
+    }
+    // start; / stop; -- as Thetis (TCIServer.cs handleStart/handleStop),
+    // its Power: the Power button here. No reply; the live state reports
+    // start;/stop; once it's done.
+    if name == "start" || name == "stop" {
+        share.request_power_on(name == "start");
         return Some(None);
     }
     // TX profiles and the TX filter (Settings -> TX): no receiver. As
@@ -3048,6 +3074,7 @@ fn live_families(name: &str) -> &'static [&'static str] {
         "lock" | "vfo_lock" => &["lock", "vfo_lock", "vfo_sync_ex"],
         "vfo_sync_ex" => &["vfo_sync_ex", "split_enable", "vfo", "if", "tx_frequency", "tx_frequency_ex"],
         "vfo_swap_ex" => &["vfo", "if", "dds", "tx_frequency", "tx_frequency_ex"],
+        "start" | "stop" => &["start_stop"],
         "rx_anf_enable" => &["rx_anf_enable"],
         "rx_apf_enable" => &["rx_apf_enable"],
         "rx_nf_enable" => &["rx_nf_enable"],
@@ -4962,6 +4989,71 @@ mod remote_tests {
         for want in ["lock:0,true", "vfo_lock:0,0,true", "vfo_lock:0,1,false"] {
             assert!(got.iter().any(|m| m == want), "no {want} in {got:?}");
         }
+        server.stop();
+    }
+
+    /// start; and stop;, as Thetis's Power: stop; at connect when the Power
+    /// button is off, start/stop from a client asked of main.rs, and the
+    /// state reported live.
+    #[test]
+    fn a_client_powers_the_radio_on_and_off() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut server = TciServer::start(
+            &format!("127.0.0.1:{port}"),
+            Arc::new(AtomicU64::new(7_100_000)),
+            Arc::new(AtomicU64::new(7_100_000)),
+            Arc::new(AtomicU32::new(7_100_000)),
+            Arc::new(AtomicI64::new(0)),
+            Arc::new(crate::radio::VfoBShared::default()),
+            Arc::new(AtomicU32::new(192_000)),
+            Arc::new(Mutex::new(DemodParams::default())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU32::new(7_100_000)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(1.0)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicI32::new(0)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicI32::new(0)),
+            "Test".to_string(),
+            Arc::new(crate::radio::CwKeyerAtomics::default()),
+            DebugLog::new(std::env::temp_dir().join("hpsdr-rs-tci-power-test.log")),
+        )
+        .unwrap();
+        server.set_tx_info(crate::remote::TxInfo { available: true, power_off: true, ..Default::default() });
+        let (mut ws, _) = tungstenite::connect(format!("ws://127.0.0.1:{port}")).unwrap();
+        if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_ref() {
+            s.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        }
+        let read_for = |ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>, ms: u64| {
+            let mut got = Vec::new();
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(ms) {
+                if let Ok(Message::Text(t)) = ws.read() {
+                    got.extend(t.split(';').filter(|m| !m.is_empty()).map(str::to_string));
+                }
+            }
+            got
+        };
+        let got = read_for(&mut ws, 300);
+        let ready = got.iter().position(|m| m == "ready").expect("no ready");
+        assert!(got[ready..].iter().any(|m| m == "stop"), "no stop; after ready; at connect in {got:?}");
+
+        ws.send(Message::Text("start;".into())).unwrap();
+        read_for(&mut ws, 200);
+        assert_eq!(server.take_control().power, Some(true));
+        ws.send(Message::Text("stop;".into())).unwrap();
+        read_for(&mut ws, 200);
+        assert_eq!(server.take_control().power, Some(false));
+
+        // Live, once main.rs has done it.
+        server.set_tx_info(crate::remote::TxInfo { available: true, power_off: false, ..Default::default() });
+        let got = read_for(&mut ws, 700);
+        assert!(got.iter().any(|m| m == "start"), "no live start; in {got:?}");
         server.stop();
     }
 
