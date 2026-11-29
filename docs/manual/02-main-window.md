@@ -752,7 +752,7 @@ Below the meter:
 **Power**, beside **Stop** (in the compact layout, beside **Duplex** under
 VFO-A, so it's always on screen), switches
 the radio on and off without leaving this window -- as Thetis's Power
-button. Green means on. Off:
+button. Green means on, red off. Off:
 
 - The radio is told to stop sending, and nothing more is sent to it;
   anything transmitting (MOX, Tune, Two Tone, CW) stops, and nothing can

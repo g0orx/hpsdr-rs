@@ -16327,7 +16327,8 @@ fn vfo_extra_toggles(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool 
 
 /// Settings..., Add Receiver and Stop -- beside the VFOs, or in the compact
 /// layout's Menu popup.
-/// The Power button (see set_power): green while the radio is running.
+/// The Power button (see set_power): green while the radio is running,
+/// red while it's off (a real request, so off stands out).
 /// Beside Stop, or in the compact layout beside Duplex (a real request:
 /// in Menu it took an extra tap to find).
 fn power_button(ui: &mut egui::Ui, connected: &mut ConnectedState) {
@@ -16335,7 +16336,10 @@ fn power_button(ui: &mut egui::Ui, connected: &mut ConnectedState) {
         return;
     }
     let on = connected.session.is_powered();
-    let (fill, text) = toggle_colours(ui, on.then_some(egui::Color32::from_rgb(40, 140, 40)));
+    let (fill, text) = toggle_colours(
+        ui,
+        Some(if on { egui::Color32::from_rgb(40, 140, 40) } else { egui::Color32::from_rgb(170, 40, 40) }),
+    );
     if ui
         .add(egui::Button::new(egui::RichText::new("Power").color(text)).fill(fill))
         .on_hover_text(if on {
