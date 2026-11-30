@@ -66,7 +66,7 @@
 use crate::radio::{
     CwKeyerAtomics, CwLive, IqSample, TX_AUDIO_SOURCE_LOCAL_MIC, TX_AUDIO_SOURCE_RADIO_MIC,
 };
-use crate::spectrum::{EqBandCount, EqualizerParams, Mode};
+use crate::spectrum::{DemodParams, EqBandCount, EqualizerParams, Mode};
 use crate::wdsp_sys as wdsp;
 use std::collections::VecDeque;
 use std::ffi::CString;
@@ -1991,6 +1991,8 @@ fn run(
     waveform_tap: Arc<Mutex<VecDeque<f32>>>,
     mox: Arc<AtomicBool>,
     params: Arc<Mutex<TxParams>>,
+    // See TxHandle::follow_rx.
+    rx_params: Arc<Mutex<Option<Arc<Mutex<DemodParams>>>>>,
     display: Arc<Mutex<TxDisplay>>,
     channel: i32,
     protocol: u8,
@@ -2408,7 +2410,14 @@ fn run(
             chunks_this_window = 0;
         }
 
-        let p = *params.lock().unwrap();
+        let mut p = *params.lock().unwrap();
+        // The main receiver's mode and filter width, as they are now --
+        // see TxHandle::follow_rx.
+        if let Some(rx) = rx_params.lock().unwrap().as_ref() {
+            let rx = rx.lock().unwrap();
+            p.mode = rx.mode;
+            p.width_hz = rx.width_hz;
+        }
         processor.set_ctcss(p.ctcss_hz);
         processor.set_fm_deviation(p.fm_deviation_hz);
         let (iq, exch_error) =
@@ -2541,6 +2550,8 @@ pub struct TxHandle {
     /// checkbox calls both).
     puresignal_enabled: Arc<AtomicBool>,
     params: Arc<Mutex<TxParams>>,
+    /// See follow_rx.
+    rx_params: Arc<Mutex<Option<Arc<Mutex<DemodParams>>>>>,
     ps_params: Arc<Mutex<PsParams>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -2599,6 +2610,7 @@ impl TxHandle {
     ) -> Self {
         let display = Arc::new(Mutex::new(TxDisplay::default()));
         let params = Arc::new(Mutex::new(TxParams::default()));
+        let rx_params = Arc::new(Mutex::new(None));
         let ps_params = Arc::new(Mutex::new(PsParams::default()));
         let ps_status = Arc::new(Mutex::new(PsStatus::default()));
         let tx_audio_monitor = Arc::new(Mutex::new(VecDeque::with_capacity(TX_AUDIO_MONITOR_CAPACITY)));
@@ -2613,6 +2625,7 @@ impl TxHandle {
         let thread = {
             let display = Arc::clone(&display);
             let params = Arc::clone(&params);
+            let rx_params = Arc::clone(&rx_params);
             let ps_params = Arc::clone(&ps_params);
             let ps_status = Arc::clone(&ps_status);
             let tx_audio_monitor = Arc::clone(&tx_audio_monitor);
@@ -2625,7 +2638,7 @@ impl TxHandle {
             thread::spawn(move || {
                 run(
                     mic_buffer, tci_tx_audio, radio_mic_audio, tx_audio_source, tci_wants_mic,
-                    tx_iq_out, tx_spectrum_iq, tx_audio_monitor, waveform_tap, mox, params, display, channel,
+                    tx_iq_out, tx_spectrum_iq, tx_audio_monitor, waveform_tap, mox, params, rx_params, display, channel,
                     protocol, mic_rate, duc_rate, puresignal_enabled, ps_rx_feedback_iq, ps_tx_feedback_iq,
                     ps_params, ps_status, ps_corr_path, cw_keyer, cw_text_elements, cw_text_active, cw_text_busy, stop,
                 )
@@ -2639,6 +2652,7 @@ impl TxHandle {
             waveform_tap,
             puresignal_enabled,
             params,
+            rx_params,
             ps_params,
             stop,
             thread: Some(thread),
@@ -2731,6 +2745,20 @@ impl TxHandle {
 
     pub fn set_mode(&self, mode: Mode) {
         self.params.lock().unwrap().mode = mode;
+    }
+
+    /// Transmit in the main receiver's mode and with its filter width, as
+    /// they are when each block goes out: `rx` is its DemodParams
+    /// (SpectrumHandle::demod_params_handle), set again whenever that
+    /// receiver is replaced (a sample-rate change). set_mode/set_width_hz
+    /// are then overridden.
+    ///
+    /// REAL REPORT 2026-11-30: a mode or filter change from TCI, CAT or
+    /// MIDI changed the receiver only. Those write the receiver's
+    /// DemodParams directly from their own threads, and only the main
+    /// window's own controls also called set_mode/set_width_hz.
+    pub fn follow_rx(&self, rx: Arc<Mutex<DemodParams>>) {
+        *self.rx_params.lock().unwrap() = Some(rx);
     }
 
     pub fn set_mic_gain(&self, gain: f32) {

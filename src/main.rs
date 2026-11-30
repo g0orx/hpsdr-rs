@@ -5390,6 +5390,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                     tx_handle.set_monitor_volume(tx_monitor_volume);
                     tx_handle.set_mode(spectrum.mode());
                     tx_handle.set_width_hz(spectrum.width_hz());
+                    tx_handle.follow_rx(spectrum.demod_params_handle());
                     tx_handle.set_ps_enabled(ps_enabled);
                     tx_handle.set_ps_hw_peak(ps_hw_peak);
                     tx_handle.set_ps_mox_delay(ps_mox_delay);
@@ -13308,6 +13309,7 @@ impl eframe::App for HpsdrApp {
                                                     push_tx_settings(&tx_handle, connected);
                                                     tx_handle.set_mode(connected.spectrum.mode());
                                                     tx_handle.set_width_hz(connected.spectrum.width_hz());
+                                                    tx_handle.follow_rx(connected.spectrum.demod_params_handle());
                                                     tx_handle.set_ps_enabled(connected.ps_enabled);
                                                     tx_handle.set_ps_hw_peak(connected.ps_hw_peak);
                                                     tx_handle.set_ps_mox_delay(connected.ps_mox_delay);
@@ -19918,6 +19920,11 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
 
     connected.spectrum = spectrum;
     connected.sample_rate = new_rate;
+    // The transmitter follows the new receiver (TxHandle::follow_rx); P1's
+    // rebuild below links its new one again.
+    if let Some(tx) = &connected.tx_handle {
+        tx.follow_rx(connected.spectrum.demod_params_handle());
+    }
 
     // P1: if TX is armed, its TXA channel and tx_spectrum are rebuilt
     // here alongside the RX side. Their rate stays P1's fixed 48 kHz TX
@@ -19970,6 +19977,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
                 push_tx_settings(&tx_handle, connected);
                 tx_handle.set_mode(connected.spectrum.mode());
                 tx_handle.set_width_hz(connected.spectrum.width_hz());
+                tx_handle.follow_rx(connected.spectrum.demod_params_handle());
                 tx_handle.set_ps_enabled(connected.ps_enabled);
                 tx_handle.set_ps_hw_peak(connected.ps_hw_peak);
                 tx_handle.set_ps_mox_delay(connected.ps_mox_delay);
