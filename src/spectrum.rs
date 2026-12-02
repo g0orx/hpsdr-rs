@@ -19,6 +19,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub const BUFFER_SIZE: usize = 1024;
+
+/// How long the demodulator is still fed silence after a transmission
+/// ends, except in CW -- see run(), where it's used.
+const RX_SILENCE_AFTER_TX_MS: usize = 31;
 const RXA_FFT_SIZE: i32 = 2048;
 const DSP_RATE: i32 = 48_000;
 const OUTPUT_RATE: i32 = 48_000;
@@ -2130,6 +2134,8 @@ fn run(
     let mut noise_floor = NoiseFloor::new();
     // (the LO at the last restart, (zoom, pan, agc_auto)).
     let mut nf_view: Option<(f64, (i32, u32, bool))> = None;
+    // IQ samples still to be silenced after TX -- see where it's set.
+    let mut rx_silence_left: usize = 0;
 
     while !stop.load(Ordering::Relaxed) {
         chunk.clear();
@@ -2254,6 +2260,33 @@ fn run(
                 }
             }
             d.revision = d.revision.wrapping_add(1);
+        }
+
+        // While transmitting (not Duplex), and for a short holdoff after,
+        // the demodulator is fed silence instead of the receiver's IQ;
+        // the spectrum above and every IQ tap still get the real
+        // samples. REAL REPORT 2026-12-02: ending Tune played a short
+        // burst of the Tune carrier. The audio outputs below are muted
+        // only while `mox` is set, but the carrier leaking back through
+        // the T/R relay was still in WDSP's filters and in iq_buffer
+        // when it dropped, and came out as soon as the mute lifted; it
+        // also pumped the AGC down for the whole transmission. The
+        // holdoff covers IQ captured during TX that arrives after `mox`
+        // drops, and the relay's own tail: deskhpsdr silences the first
+        // 31 ms of RX IQ after TX on the HL2, Hermes and Red Pitaya for
+        // the same reason, but not in CW, where break-in wants the
+        // fastest turnaround.
+        if mox_now && !duplex.load(Ordering::Relaxed) {
+            rx_silence_left = if matches!(params.mode, Mode::Cwl | Mode::Cwu) {
+                0
+            } else {
+                sample_rate.max(0) as usize * RX_SILENCE_AFTER_TX_MS / 1000
+            };
+            chunk.fill(IqSample { i: 0, q: 0 });
+        } else if rx_silence_left > 0 {
+            let n = rx_silence_left.min(chunk.len());
+            chunk[..n].fill(IqSample { i: 0, q: 0 });
+            rx_silence_left -= n;
         }
 
         let passband = passband_for(params.mode, params.width_hz);
