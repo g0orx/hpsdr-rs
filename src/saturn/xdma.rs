@@ -1157,6 +1157,14 @@ impl SaturnLink {
         }
     }
 
+    /// Speaker audio queued in the FPGA, in stereo samples (two to a
+    /// 64-bit FIFO word) -- see radio.rs's p2_rx_audio_loop, which paces
+    /// by it.
+    pub fn speaker_queued_samples(&self) -> u32 {
+        let depth = self.hw.fifo_depths[Fifo::Spk as usize];
+        depth.saturating_sub(self.hw.fifo_level(Fifo::Spk)) * 2
+    }
+
     /// The next packet "from the radio", waiting up to `timeout`.
     pub fn recv(&self, timeout: Duration) -> Option<(u16, Vec<u8>)> {
         self.from_radio.lock().unwrap().recv_timeout(timeout).ok()

@@ -105,6 +105,15 @@ impl P2Socket {
         }
     }
 
+    /// Speaker samples queued in a Saturn's FPGA (see p2_rx_audio_loop);
+    /// None over the network, where the radio's buffer can't be seen.
+    fn speaker_queued_samples(&self) -> Option<u32> {
+        match self {
+            P2Socket::Udp(_) => None,
+            P2Socket::Saturn(link) => Some(link.speaker_queued_samples()),
+        }
+    }
+
     /// As UdpSocket::recv_from with the session's 500 ms read timeout.
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, std::net::SocketAddr)> {
         match self {
@@ -6342,6 +6351,41 @@ const P2_AUDIO_RATE_HZ: f64 = 48_000.0; // matches spectrum.rs's OUTPUT_RATE
 /// real-time-critical the way keying a transmitter is).
 const AUDIO_PREBUFFER_SAMPLES: usize = 2_400;
 
+/// Speaker samples p2_rx_audio_loop keeps queued in a Saturn's FPGA
+/// (through XDMA): about half its 2048-sample FIFO, ~21 ms.
+const SATURN_SPEAKER_TARGET_SAMPLES: u32 = 1_024;
+
+/// Waits until p2_rx_audio_loop's next packet is due.
+///
+/// Over the network: absolute deadlines from the PC's clock, `interval`
+/// apart. Through XDMA (an ANAN G2's own Pi): until the FPGA's speaker
+/// FIFO has room below SATURN_SPEAKER_TARGET_SAMPLES. REAL REPORT
+/// 2026-12-03 (first G2 tester): "lots of pops and crackles" in the
+/// radio's own audio output. Paced by the Pi's clock at exactly the
+/// codec's rate, the FIFO was never filled ahead -- it held about one
+/// packet -- so any scheduling delay over ~1.3 ms on the busy Pi ran it
+/// dry. Kept half full instead, it rides out ~20 ms of delay; and as the
+/// codec and the DDCs run from the same FPGA clock, the receiver's audio
+/// arrives at exactly the rate the codec plays it, so this never drifts.
+fn pace_audio(socket: &P2Socket, next_send: &mut Instant, interval: Duration, stop: &AtomicBool) {
+    if socket.speaker_queued_samples().is_some() {
+        while socket.speaker_queued_samples().is_some_and(|q| q >= SATURN_SPEAKER_TARGET_SAMPLES)
+            && !stop.load(Ordering::Relaxed)
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        *next_send = Instant::now();
+        return;
+    }
+    *next_send += interval;
+    let now = Instant::now();
+    if *next_send > now {
+        thread::sleep(*next_send - now);
+    } else {
+        *next_send = now;
+    }
+}
+
 fn p2_audio_packet(seq: u32, rx_audio: &Mutex<VecDeque<f32>>) -> [u8; P2_AUDIO_PACKET_SIZE] {
     let mut p = [0u8; P2_AUDIO_PACKET_SIZE];
     p[0..4].copy_from_slice(&seq.to_be_bytes());
@@ -6428,13 +6472,7 @@ fn p2_rx_audio_loop(
                 return;
             }
             seq = seq.wrapping_add(1);
-            next_send += interval;
-            let now = Instant::now();
-            if next_send > now {
-                thread::sleep(next_send - now);
-            } else {
-                next_send = now;
-            }
+            pace_audio(&socket, &mut next_send, interval, &stop);
             // No cushion is built while sending silence -- a real RX
             // resume afterward (mox clearing) starts its own fresh
             // warm-up rather than trusting anything from before.
@@ -6463,13 +6501,7 @@ fn p2_rx_audio_loop(
                     return;
                 }
                 seq = seq.wrapping_add(1);
-                next_send += interval;
-                let now = Instant::now();
-                if next_send > now {
-                    thread::sleep(next_send - now);
-                } else {
-                    next_send = now;
-                }
+                pace_audio(&socket, &mut next_send, interval, &stop);
                 continue;
             }
         }
@@ -6481,13 +6513,7 @@ fn p2_rx_audio_loop(
         }
         seq = seq.wrapping_add(1);
 
-        next_send += interval;
-        let now = Instant::now();
-        if next_send > now {
-            thread::sleep(next_send - now);
-        } else {
-            next_send = now;
-        }
+        pace_audio(&socket, &mut next_send, interval, &stop);
     }
 }
 

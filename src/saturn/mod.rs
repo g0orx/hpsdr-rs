@@ -39,6 +39,9 @@ mod none {
             None
         }
         pub fn close(&self) {}
+        pub fn speaker_queued_samples(&self) -> u32 {
+            0
+        }
     }
 }
 #[cfg(not(target_os = "linux"))]
