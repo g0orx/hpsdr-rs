@@ -486,6 +486,7 @@ fn g2_ultra_defaults() -> (Vec<EncoderConfig>, Vec<SwitchLine>) {
         }
     }
     for (n, action) in [
+        (5, TwoTone),
         (6, Tune),
         (7, Mox),
         (8, CtunToggle),

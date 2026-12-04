@@ -81,6 +81,9 @@ pub enum MidiAction {
     /// VFO_STEP_PLUS/MINUS. Not VfoStepUp/Down, which tune by a step.
     VfoStepSizeUp,
     VfoStepSizeDown,
+    /// The two-tone test signal on/off, as the TWO TONE button (the G2
+    /// Ultra panel's 2TONE button).
+    TwoTone,
 }
 
 impl MidiAction {
@@ -147,6 +150,7 @@ impl MidiAction {
             MidiAction::BandStack => "Band Stack (next)",
             MidiAction::VfoStepSizeUp => "VFO Step Size +",
             MidiAction::VfoStepSizeDown => "VFO Step Size -",
+            MidiAction::TwoTone => "Two Tone",
         }
     }
 }
@@ -156,6 +160,7 @@ pub const KEY_ACTIONS: &[MidiAction] = &[
     MidiAction::Mox,
     MidiAction::CwKey,
     MidiAction::Tune,
+    MidiAction::TwoTone,
     MidiAction::Split,
     MidiAction::SatMode,
     MidiAction::RitToggle,

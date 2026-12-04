@@ -57,7 +57,10 @@ const VFO_SPEEDUP: [u8; 32] = [
 pub struct G2Leds {
     pub mox: bool,
     pub tune: bool,
-    pub puresignal: bool,
+    /// LED 3, beside the 2TONE button. piHPSDR lights it for
+    /// PureSignal; REAL REPORT (G2 Ultra tester): with PS on it looked
+    /// like a 2 Tone lamp stuck on, so here it shows the two-tone test.
+    pub two_tone: bool,
     pub rit: bool,
     pub xit: bool,
     /// VFO A's receiver is the active one.
@@ -66,14 +69,14 @@ pub struct G2Leds {
 }
 
 impl G2Leds {
-    /// As one bit per LED number (the G2 Ultra's: 1 MOX, 2 TUNE, 3 PS,
-    /// 4 ATU, 6 RIT, 7 XIT, 8 RX1, 9 LOCK).
+    /// As one bit per LED number (the G2 Ultra's: 1 MOX, 2 TUNE, 3 2TONE
+    /// (piHPSDR: PS), 4 ATU, 6 RIT, 7 XIT, 8 RX1, 9 LOCK).
     fn bits(self) -> u16 {
         let mut b = 0u16;
         for (led, on) in [
             (1, self.mox),
             (2, self.tune),
-            (3, self.puresignal),
+            (3, self.two_tone),
             (6, self.rit),
             (7, self.xit),
             (8, self.rx1),

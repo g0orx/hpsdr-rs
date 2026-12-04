@@ -2396,7 +2396,7 @@ fn update_g2_panel_leds(connected: &ConnectedState) {
     panel.set_leds(g2panel::G2Leds {
         mox: connected.session.mox.load(Ordering::Relaxed),
         tune: connected.tune_active,
-        puresignal: connected.puresignal_enabled,
+        two_tone: connected.two_tone_active,
         rit: connected.rit_enabled,
         xit: connected.xit_enabled,
         // This program's receiver is always VFO A's.
@@ -2657,6 +2657,11 @@ fn apply_midi_binding(
         // tune_may_start excludes Two-Tone/CW-text-sending and an
         // externally-keyed transmission.
         MidiAction::Tune => toggle_tune(connected),
+        MidiAction::TwoTone => {
+            if connected.two_tone_active || two_tone_may_start(connected) {
+                toggle_two_tone(connected);
+            }
+        }
         MidiAction::Split => {
             connected.split = !connected.split;
             connected.duplex &= connected.split;
@@ -8686,27 +8691,7 @@ impl eframe::App for HpsdrApp {
                                      which a steady Tune tone can't provide",
                                 );
                             if two_tone_resp.clicked() {
-                                if connected.two_tone_active {
-                                    connected.session.set_mox(false);
-                                    if let Some(tx) = &connected.tx_handle {
-                                        tx.set_two_tone(false);
-                                    }
-                                    if let Some(prev) = connected.pre_tune_power_watts.take() {
-                                        connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
-                                    }
-                                    connected.two_tone_active = false;
-                                } else {
-                                    let current_watts =
-                                        connected.session.tx_power_watts.load(Ordering::Relaxed);
-                                    connected.pre_tune_power_watts = Some(current_watts);
-                                    let tune_watts = tune_power_level(connected, current_watts);
-                                    connected.session.tx_power_watts.store(tune_watts, Ordering::Relaxed);
-                                    if let Some(tx) = &connected.tx_handle {
-                                        tx.set_two_tone(true);
-                                    }
-                                    connected.session.set_mox(true);
-                                    connected.two_tone_active = true;
-                                }
+                                toggle_two_tone(connected);
                             }
 
                             // Safety net: mirrors Tune's own, above.
@@ -17555,6 +17540,44 @@ fn toggle_tune(connected: &mut ConnectedState) {
                 connected.tune_active = true;
             }
         }
+}
+
+/// As the TWO TONE button's two_tone_may_start: not while keyed by
+/// anything else, Tune or CW text, nor outside the ham bands.
+fn two_tone_may_start(connected: &ConnectedState) -> bool {
+    !cannot_transmit(connected)
+        && !connected.session.mox_active()
+        && !connected.tune_active
+        && !connected.cw_text_sending
+        && tx_frequency_allowed(
+            connected.session.tx_frequency_hz.load(Ordering::Relaxed),
+            connected.allow_out_of_band_tx.load(Ordering::Relaxed),
+        )
+}
+
+/// The TWO TONE button (and its controller/MIDI action): on at Tune
+/// Power, or off restoring the power it replaced.
+fn toggle_two_tone(connected: &mut ConnectedState) {
+    if connected.two_tone_active {
+        connected.session.set_mox(false);
+        if let Some(tx) = &connected.tx_handle {
+            tx.set_two_tone(false);
+        }
+        if let Some(prev) = connected.pre_tune_power_watts.take() {
+            connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
+        }
+        connected.two_tone_active = false;
+    } else {
+        let current_watts = connected.session.tx_power_watts.load(Ordering::Relaxed);
+        connected.pre_tune_power_watts = Some(current_watts);
+        let tune_watts = tune_power_level(connected, current_watts);
+        connected.session.tx_power_watts.store(tune_watts, Ordering::Relaxed);
+        if let Some(tx) = &connected.tx_handle {
+            tx.set_two_tone(true);
+        }
+        connected.session.set_mox(true);
+        connected.two_tone_active = true;
+    }
 }
 
 fn tune_power_level(connected: &ConnectedState, current: u32) -> u32 {
