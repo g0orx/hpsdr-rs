@@ -2012,6 +2012,8 @@ fn run(
     cw_text_active: Arc<AtomicBool>,
     cw_text_busy: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    // See TxHandle::set_radio_monitor.
+    radio_monitor: Arc<Mutex<Option<Arc<Mutex<VecDeque<f32>>>>>>,
 ) {
     let mut processor = TxProcessor::open(channel, protocol, mic_rate, duc_rate, ps_corr_path);
     let mut cw_text_gen = CwTextGen::new(Arc::clone(&cw_text_elements), Arc::clone(&cw_text_active), Arc::clone(&cw_text_busy));
@@ -2393,6 +2395,18 @@ fn run(
                 }
                 wave.push_back(sample);
             }
+            // See TxHandle::set_radio_monitor.
+            if mox.load(Ordering::Relaxed) {
+                if let Some(queue) = radio_monitor.lock().unwrap().as_ref() {
+                    let mut q = queue.lock().unwrap();
+                    for &sample in chunk.iter() {
+                        if q.len() >= RADIO_MONITOR_CAPACITY {
+                            q.pop_front();
+                        }
+                        q.push_back(sample * volume);
+                    }
+                }
+            }
         }
         chunks_this_window += 1;
         if starve_window_start.elapsed() >= Duration::from_secs(1) {
@@ -2503,6 +2517,10 @@ fn run(
     }
 }
 
+/// The most TX monitor audio queued for the radio (0.3 s at 48 kHz, as
+/// radio.rs's RX_AUDIO_TO_RADIO_CAPACITY).
+const RADIO_MONITOR_CAPACITY: usize = 14_400;
+
 /// Owns the background TXA thread. `tx_iq_out` is shared with whichever
 /// radio.rs sender loop(s) are streaming TX IQ to the radio -- owned by
 /// RadioSession, passed in here rather than created internally, same
@@ -2553,6 +2571,8 @@ pub struct TxHandle {
     /// (matches whatever this instance's own `run()` thread was opened
     /// with -- see TxHandle::start's own doc comment on `duc_rate`).
     duc_rate: i32,
+    /// See set_radio_monitor.
+    radio_monitor: Arc<Mutex<Option<Arc<Mutex<VecDeque<f32>>>>>>,
 }
 
 impl TxHandle {
@@ -2609,8 +2629,10 @@ impl TxHandle {
         let cw_text_elements = Arc::new(Mutex::new(VecDeque::new()));
         let cw_text_active = Arc::new(AtomicBool::new(false));
         let cw_text_busy = Arc::new(AtomicBool::new(false));
+        let radio_monitor = Arc::new(Mutex::new(None));
 
         let thread = {
+            let radio_monitor = Arc::clone(&radio_monitor);
             let display = Arc::clone(&display);
             let params = Arc::clone(&params);
             let ps_params = Arc::clone(&ps_params);
@@ -2628,6 +2650,7 @@ impl TxHandle {
                     tx_iq_out, tx_spectrum_iq, tx_audio_monitor, waveform_tap, mox, params, display, channel,
                     protocol, mic_rate, duc_rate, puresignal_enabled, ps_rx_feedback_iq, ps_tx_feedback_iq,
                     ps_params, ps_status, ps_corr_path, cw_keyer, cw_text_elements, cw_text_active, cw_text_busy, stop,
+                    radio_monitor,
                 )
             })
         };
@@ -2646,6 +2669,21 @@ impl TxHandle {
             cw_text_active,
             cw_text_busy,
             duc_rate,
+            radio_monitor,
+        }
+    }
+
+    /// Where the TX audio monitor also goes while transmitting: the
+    /// radio's own audio output (RadioSession::rx_audio_to_radio), when
+    /// Monitor TX Audio and "Send RX audio to radio" are both on. The
+    /// receiver stops feeding that queue during MOX, so without this the
+    /// radio's headphones are silent -- a real report from an ANAN G2 run
+    /// from its own Pi, whose own audio output isn't connected. None to
+    /// stop.
+    pub fn set_radio_monitor(&self, queue: Option<Arc<Mutex<VecDeque<f32>>>>) {
+        let mut slot = self.radio_monitor.lock().unwrap();
+        if slot.as_ref().map(Arc::as_ptr) != queue.as_ref().map(Arc::as_ptr) {
+            *slot = queue;
         }
     }
 

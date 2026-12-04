@@ -2379,6 +2379,15 @@ fn start_controller(cfg: &controller::ControllerConfig) -> (Option<FrontPanel>, 
     }
 }
 
+/// TX audio monitor to the radio's own headphones too, when it and "Send
+/// RX audio to radio" are both on (TxHandle::set_radio_monitor).
+fn update_radio_monitor(connected: &ConnectedState) {
+    let Some(tx) = &connected.tx_handle else { return };
+    let on = connected.tx_audio_monitor_output.is_some()
+        && connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed);
+    tx.set_radio_monitor(on.then(|| Arc::clone(&connected.session.rx_audio_to_radio)));
+}
+
 /// The G2 Ultra panel's LEDs, from the radio's state, once a frame (only
 /// changes are sent to the panel).
 fn update_g2_panel_leds(connected: &ConnectedState) {
@@ -6664,6 +6673,7 @@ impl eframe::App for HpsdrApp {
                     dispatch_controller_event(connected, ev, freq_hz, sample_rate, passband);
                 }
                 update_g2_panel_leds(connected);
+                update_radio_monitor(connected);
                 midi_feedback(connected);
 
                 if track_gain_per_mode(&connected.spectrum, &mut connected.gain_memory, &mut connected.gain_mode) {
