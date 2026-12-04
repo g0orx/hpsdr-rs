@@ -4692,9 +4692,14 @@ pub const DEFAULT_PA_GAIN_DB: f32 = 38.8;
 /// full drive, which is what deskHPSDR's 100% drive gives. Only the
 /// Hermes-Lite boards change: a Hermes-class board may sit inside a
 /// 100 W ANAN, where a lower default would overdrive it.
+///
+/// The G2 (Saturn) is 53 dB, upstream piHPSDR's default for every radio.
+/// REAL REPORT (G2 Ultra, PCB V3): at 38.8 dB the 8 W setting (drive 74)
+/// gave over 100 W and 1 W (drive 26) gave 20 W, about 52 dB of gain.
 pub fn default_pa_gain_db(board: Boards) -> f32 {
     match board {
         Boards::HermesLite | Boards::HermesLite2 => 25.8,
+        Boards::Saturn => 53.0,
         _ => DEFAULT_PA_GAIN_DB,
     }
 }
@@ -9827,6 +9832,10 @@ mod tests {
         assert!(level >= 250, "level {level}");
         assert_eq!(hl2_drive_level_and_scale(level).0, 240);
         assert_eq!(default_pa_gain_db(Boards::Orion2), DEFAULT_PA_GAIN_DB);
+        // G2: 8 W was drive 74 at 38.8 dB (over 100 W on a real G2
+        // Ultra); at 53 dB it's about a fifth of that voltage.
+        assert_eq!(drive_byte_for_watts(8.0, DEFAULT_PA_GAIN_DB), 74);
+        assert_eq!(drive_byte_for_watts(8.0, default_pa_gain_db(Boards::Saturn)), 14);
     }
 
     /// Values from the IO board's own frequency-code table
