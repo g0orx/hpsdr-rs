@@ -485,7 +485,7 @@ impl AutoReport {
             self.last_frequency_hz = Some(frequency_hz);
             reports.push(format!("FA{frequency_hz:011};"));
         }
-        let code = mode_to_ts2000(mode);
+        let code = mode_to_ts2000(mode, frequency_hz);
         if level >= 2 && self.last_mode != Some(code) {
             self.last_mode = Some(code);
             reports.push(format!("MD{code};"));
@@ -1036,9 +1036,9 @@ fn handle_command(
         "MD" => {
             if suffix.is_empty() {
                 let mode = demod_params.lock().unwrap().mode;
-                Some(format!("MD{};", mode_to_ts2000(mode)))
+                Some(format!("MD{};", mode_to_ts2000(mode, rx_frequency_hz.load(Ordering::Relaxed))))
             } else if let Ok(code) = suffix.parse::<u8>() {
-                if let Some(mode) = ts2000_to_mode(code) {
+                if let Some(mode) = ts2000_to_mode(code, rx_frequency_hz.load(Ordering::Relaxed)) {
                     demod_params.lock().unwrap().mode = mode;
                 }
                 None
@@ -1139,7 +1139,7 @@ fn build_if_response(
         z1 = 0,
         z2 = 0,
         tx = transmitting,
-        mode = mode_to_ts2000(mode),
+        mode = mode_to_ts2000(mode, f),
         z3 = 0,
         z4 = 0,
         split = 0,
@@ -1154,15 +1154,17 @@ fn build_if_response(
 /// for Drm/Spec); Dsb falls back to AM (structurally the closest: both
 /// are double-sideband AM variants), Spec falls back to USB and Drm to
 /// AM, matching rigctl.rs's own fallback choices for consistency.
-fn mode_to_ts2000(mode: Mode) -> u8 {
+fn mode_to_ts2000(mode: Mode, freq_hz: u64) -> u8 {
+    // MD3 is plain CW, MD7 the reverse sideband: which is which is
+    // Settings -> Network's "Plain CW means" (spectrum::PLAIN_CW).
+    let (plain_cw, _) = crate::spectrum::plain_cw_modes(freq_hz);
     match mode {
+        Mode::Cwu | Mode::Cwl => if mode == plain_cw { 3 } else { 7 },
         Mode::Lsb => 1,
         Mode::Usb => 2,
-        Mode::Cwu => 3,
         Mode::Fmn => 4,
         Mode::Am | Mode::Sam | Mode::Dsb | Mode::Drm => 5,
         Mode::Digl => 6,
-        Mode::Cwl => 7,
         Mode::Digu => 9,
         Mode::Spec => 2,
     }
@@ -1170,15 +1172,16 @@ fn mode_to_ts2000(mode: Mode) -> u8 {
 
 /// See piHPSDR's wdspmode() -- same mapping (the inverse of
 /// mode_to_ts2000 above, for the modes it actually produces).
-fn ts2000_to_mode(code: u8) -> Option<Mode> {
+fn ts2000_to_mode(code: u8, freq_hz: u64) -> Option<Mode> {
+    let (plain_cw, reverse_cw) = crate::spectrum::plain_cw_modes(freq_hz);
     match code {
         1 => Some(Mode::Lsb),
         2 => Some(Mode::Usb),
-        3 => Some(Mode::Cwu),
+        3 => Some(plain_cw),
         4 => Some(Mode::Fmn),
         5 => Some(Mode::Am),
         6 => Some(Mode::Digl),
-        7 => Some(Mode::Cwl),
+        7 => Some(reverse_cw),
         9 => Some(Mode::Digu),
         _ => None,
     }
@@ -1228,6 +1231,15 @@ mod tests {
     }
 
     #[test]
+    fn plain_cw_setting_picks_the_sideband() {
+        use crate::spectrum::{plain_cw_modes_for, PLAIN_CW_BY_BAND, PLAIN_CW_CWL, PLAIN_CW_CWU};
+        assert_eq!(plain_cw_modes_for(PLAIN_CW_CWU, 7_030_000), (Mode::Cwu, Mode::Cwl));
+        assert_eq!(plain_cw_modes_for(PLAIN_CW_CWL, 14_030_000), (Mode::Cwl, Mode::Cwu));
+        assert_eq!(plain_cw_modes_for(PLAIN_CW_BY_BAND, 7_030_000), (Mode::Cwl, Mode::Cwu));
+        assert_eq!(plain_cw_modes_for(PLAIN_CW_BY_BAND, 10_106_000), (Mode::Cwu, Mode::Cwl));
+    }
+
+    #[test]
     fn mode_round_trips_through_ts2000_codes() {
         for mode in [
             Mode::Lsb,
@@ -1239,8 +1251,8 @@ mod tests {
             Mode::Cwl,
             Mode::Digu,
         ] {
-            let code = mode_to_ts2000(mode);
-            assert_eq!(ts2000_to_mode(code), Some(mode), "mode {mode:?} -> code {code} didn't round-trip");
+            let code = mode_to_ts2000(mode, 14_000_000);
+            assert_eq!(ts2000_to_mode(code, 14_000_000), Some(mode), "mode {mode:?} -> code {code} didn't round-trip");
         }
     }
 
@@ -1489,7 +1501,7 @@ mod tests {
         // AI2 adds the mode, reported the first time it's seen.
         assert_eq!(ar.due(2, 7_074_000, Mode::Lsb, t0 + Duration::from_millis(900)), vec!["MD1;".to_string()]);
         assert_eq!(
-            ar.due(2, 3_573_000, Mode::Cwu, t0 + Duration::from_millis(1200)),
+            ar.due(2, 3_573_000, Mode::Cwl, t0 + Duration::from_millis(1200)),
             vec!["FA00003573000;".to_string(), "MD3;".to_string()]
         );
         assert!(ar.due(0, 1_840_000, Mode::Lsb, t0 + Duration::from_millis(1500)).is_empty());

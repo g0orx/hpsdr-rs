@@ -4928,6 +4928,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
     }
     // Per radio, so set (or cleared) on every connect.
     tx::TX_RF_DELAY_MS.store(cfg.tx_rf_delay_ms.unwrap_or(0).min(1000), Ordering::Relaxed);
+    spectrum::PLAIN_CW.store(cfg.plain_cw.unwrap_or(spectrum::PLAIN_CW_BY_BAND).min(spectrum::PLAIN_CW_BY_BAND), Ordering::Relaxed);
     // See RadioSettings::rit_enabled's doc comment -- computed here
     // (rather than after RadioSession::start, where these were
     // previously read) so the shared atomics it seeds already match this
@@ -10893,6 +10894,26 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(4.0);
                                     ui.separator();
                                     ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Plain CW from CAT, rigctl and TCI means:");
+                                        let mut plain = spectrum::PLAIN_CW.load(Ordering::Relaxed);
+                                        let before = plain;
+                                        ui.radio_value(&mut plain, spectrum::PLAIN_CW_CWU, "CWU");
+                                        ui.radio_value(&mut plain, spectrum::PLAIN_CW_CWL, "CWL");
+                                        ui.radio_value(&mut plain, spectrum::PLAIN_CW_BY_BAND, "By band");
+                                        if plain != before {
+                                            spectrum::PLAIN_CW.store(plain, Ordering::Relaxed);
+                                            settings_changed = true;
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "Which sideband a client's plain CW (Kenwood MD3, rigctl \"CW\", TCI \
+                                         \"cw\") selects; MD7 and \"CWR\" select the other one, and the mode \
+                                         reported back follows the same rule. By band is CWL below 10 MHz and \
+                                         CWU from 10 MHz up.",
+                                    );
+                                    ui.add_space(4.0);
                                     ui.strong(
                                         "CAT (Kenwood TS-2000 emulation, for loggers/rig-control software \
                                          e.g. N1MM+, Log4OM, DXLab Commander, Ham Radio Deluxe):",
@@ -15163,6 +15184,7 @@ impl eframe::App for HpsdrApp {
                         charly25_preamp2: Some(connected.session.charly25_preamp2.load(Ordering::Relaxed)),
                         tx_tail_delay_ms: Some(connected.session.tx_tail_delay_ms.load(Ordering::Relaxed)),
                         tx_rf_delay_ms: Some(tx::TX_RF_DELAY_MS.load(Ordering::Relaxed)),
+                        plain_cw: Some(spectrum::PLAIN_CW.load(Ordering::Relaxed)),
                         antenna_settings: connected.antenna_settings.clone(),
                         midi_enabled: Some(connected.midi.enabled.load(Ordering::Relaxed)),
                         midi_device_name: connected.midi.device_name.lock().unwrap().clone(),

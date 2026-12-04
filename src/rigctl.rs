@@ -466,11 +466,11 @@ fn handle_command(
         }
         "m" | "\\get_mode" => {
             let p = *demod_params.lock().unwrap();
-            format!("{}\n{}\n", mode_to_hamlib(p.mode), p.width_hz.round() as i64)
+            format!("{}\n{}\n", mode_to_hamlib(p.mode, rx_frequency_hz.load(Ordering::Relaxed)), p.width_hz.round() as i64)
         }
         "M" | "\\set_mode" => {
             let mode_str = parts.next().unwrap_or("");
-            match hamlib_to_mode(mode_str) {
+            match hamlib_to_mode(mode_str, rx_frequency_hz.load(Ordering::Relaxed)) {
                 Some(mode) => {
                     let mut p = demod_params.lock().unwrap();
                     p.mode = mode;
@@ -587,13 +587,15 @@ fn handle_command(
     Some(response)
 }
 
-fn mode_to_hamlib(mode: Mode) -> &'static str {
+/// "CW" is plain CW, "CWR" the reverse sideband: which is which is
+/// Settings -> Network's "Plain CW means" (spectrum::PLAIN_CW).
+fn mode_to_hamlib(mode: Mode, freq_hz: u64) -> &'static str {
+    let (plain_cw, _) = crate::spectrum::plain_cw_modes(freq_hz);
     match mode {
+        Mode::Cwl | Mode::Cwu => if mode == plain_cw { "CW" } else { "CWR" },
         Mode::Lsb => "LSB",
         Mode::Usb => "USB",
         Mode::Dsb => "DSB",
-        Mode::Cwl => "CWR",
-        Mode::Cwu => "CW",
         Mode::Fmn => "FM",
         Mode::Am => "AM",
         Mode::Digu => "PKTUSB",
@@ -606,13 +608,16 @@ fn mode_to_hamlib(mode: Mode) -> &'static str {
     }
 }
 
-fn hamlib_to_mode(s: &str) -> Option<Mode> {
+fn hamlib_to_mode(s: &str, freq_hz: u64) -> Option<Mode> {
+    let (plain_cw, reverse_cw) = crate::spectrum::plain_cw_modes(freq_hz);
     match s.to_uppercase().as_str() {
         "LSB" => Some(Mode::Lsb),
         "USB" => Some(Mode::Usb),
         "DSB" => Some(Mode::Dsb),
-        "CWR" => Some(Mode::Cwl),
-        "CW" => Some(Mode::Cwu),
+        "CWR" => Some(reverse_cw),
+        "CW" => Some(plain_cw),
+        "CWL" => Some(Mode::Cwl),
+        "CWU" => Some(Mode::Cwu),
         "FM" | "WFM" | "FMN" => Some(Mode::Fmn),
         "AM" => Some(Mode::Am),
         "PKTUSB" | "RTTY" => Some(Mode::Digu),

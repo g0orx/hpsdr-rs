@@ -671,6 +671,10 @@ pub struct Config {
     /// existed) means 0 (off).
     #[serde(default)]
     pub tx_rf_delay_ms: Option<u32>,
+    /// What a plain "CW" from CAT/rigctl/TCI means -- see
+    /// spectrum::PLAIN_CW. `None` means by band.
+    #[serde(default)]
+    pub plain_cw: Option<u8>,
     /// Global Open Collector mask ORed into the active band's Tx mask
     /// while TUNE is active -- see main.rs's ConnectedState::oc_tune
     /// doc comment.

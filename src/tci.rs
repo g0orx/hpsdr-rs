@@ -3764,11 +3764,12 @@ fn mode_to_tci(mode: Mode) -> &'static str {
 }
 
 /// A client's mode, at `freq_hz`. Plain CW (which some clients send)
-/// takes the usual sideband for the frequency -- CWL below 10 MHz, CWU
-/// from 10 MHz up, as Thetis's "CW becomes CWU above 10 MHz" option --
-/// and CWR the other one.
+/// takes the sideband Settings -> Network's "Plain CW means" gives (see
+/// spectrum::PLAIN_CW; by band, the default, is CWL below 10 MHz and CWU
+/// from 10 MHz up, as Thetis's "CW becomes CWU above 10 MHz" option) and
+/// CWR the other one.
 fn tci_to_mode(s: &str, freq_hz: u64) -> Option<Mode> {
-    let (cw, cw_reverse) = if freq_hz >= 10_000_000 { (Mode::Cwu, Mode::Cwl) } else { (Mode::Cwl, Mode::Cwu) };
+    let (cw, cw_reverse) = crate::spectrum::plain_cw_modes(freq_hz);
     match s.to_uppercase().as_str() {
         "LSB" => Some(Mode::Lsb),
         "USB" => Some(Mode::Usb),

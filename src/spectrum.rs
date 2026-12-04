@@ -13,7 +13,7 @@ use crate::wdsp_sys as wdsp;
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::os::raw::c_int;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -76,6 +76,32 @@ pub enum Mode {
     Digl = 9,
     Sam = 10,
     Drm = 11,
+}
+
+/// What a plain "CW" from a CAT (Kenwood MD3), rigctl ("CW") or TCI
+/// ("cw") client means -- set in Settings -> Network and saved with the
+/// radio. The other sideband is the "reverse" one (MD7, rigctl "CWR").
+/// REAL REQUEST: a G2 tester's logger (DXLog) sends plain CW and wanted
+/// CWL. By band (the default) is CWL below 10 MHz and CWU from 10 MHz
+/// up, as Thetis's TCI option.
+pub const PLAIN_CW_CWU: u8 = 0;
+pub const PLAIN_CW_CWL: u8 = 1;
+pub const PLAIN_CW_BY_BAND: u8 = 2;
+pub static PLAIN_CW: AtomicU8 = AtomicU8::new(PLAIN_CW_BY_BAND);
+
+/// The (plain, reverse) CW modes at `freq_hz` for the `setting`.
+pub fn plain_cw_modes_for(setting: u8, freq_hz: u64) -> (Mode, Mode) {
+    let cwl = match setting {
+        PLAIN_CW_CWU => false,
+        PLAIN_CW_CWL => true,
+        _ => freq_hz < 10_000_000,
+    };
+    if cwl { (Mode::Cwl, Mode::Cwu) } else { (Mode::Cwu, Mode::Cwl) }
+}
+
+/// plain_cw_modes_for with the current PLAIN_CW setting.
+pub fn plain_cw_modes(freq_hz: u64) -> (Mode, Mode) {
+    plain_cw_modes_for(PLAIN_CW.load(Ordering::Relaxed), freq_hz)
 }
 
 impl Mode {
