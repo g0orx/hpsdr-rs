@@ -1947,7 +1947,8 @@ impl CwLiveGen {
 /// how long it sends silence before any RF -- time for an amplifier's
 /// or external relay's T/R switching (keyed by the radio's PTT output,
 /// or a CAT serial port's PTT out line) to close before power arrives.
-/// 0 = none (the default). Set from Settings -> TX (main.rs) and the
+/// 0 = none; a radio with no saved value gets main.rs's
+/// DEFAULT_TX_RF_DELAY_MS. Set from Settings -> TX (main.rs) and the
 /// radio's saved config. Only RF that hpsdr-rs makes is held back: a
 /// radio's own internal CW keyer makes its RF itself.
 pub static TX_RF_DELAY_MS: AtomicU32 = AtomicU32::new(0);

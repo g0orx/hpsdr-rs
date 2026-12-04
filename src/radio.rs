@@ -378,9 +378,10 @@ impl Default for RadioSettings {
             filter_board: FILTER_BOARD_ALEX,
             charly25_preamp1: false,
             charly25_preamp2: false,
-            // 0 = off, matching every existing config's prior (no
-            // tail delay at all) behavior exactly.
-            tx_tail_delay_ms: 0,
+            // 75 ms for a radio with no saved value: a G2 tester's
+            // request (2026-12), time for an amplifier's or external
+            // relay's changeover before RX. Saved configs keep theirs.
+            tx_tail_delay_ms: 75,
         }
     }
 }

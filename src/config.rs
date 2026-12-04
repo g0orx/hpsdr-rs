@@ -664,11 +664,12 @@ pub struct Config {
     #[serde(default)]
     pub charly25_preamp2: Option<bool>,
     /// See radio::RadioSession::tx_tail_delay_ms's doc comment. `None`
-    /// (a config saved before this existed) falls back to 0 (off).
+    /// (a new radio, or a config saved before this existed) falls back
+    /// to RadioSettings::default's 75 ms.
     #[serde(default)]
     pub tx_tail_delay_ms: Option<u32>,
-    /// See tx::TX_RF_DELAY_MS. `None` (a config saved before this
-    /// existed) means 0 (off).
+    /// See tx::TX_RF_DELAY_MS. `None` (a new radio, or a config saved
+    /// before this existed) means main.rs's DEFAULT_TX_RF_DELAY_MS.
     #[serde(default)]
     pub tx_rf_delay_ms: Option<u32>,
     /// What a plain "CW" from CAT/rigctl/TCI means -- see

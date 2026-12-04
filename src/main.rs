@@ -4927,7 +4927,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
         settings.tx_tail_delay_ms = v;
     }
     // Per radio, so set (or cleared) on every connect.
-    tx::TX_RF_DELAY_MS.store(cfg.tx_rf_delay_ms.unwrap_or(0).min(1000), Ordering::Relaxed);
+    tx::TX_RF_DELAY_MS.store(cfg.tx_rf_delay_ms.unwrap_or(DEFAULT_TX_RF_DELAY_MS).min(1000), Ordering::Relaxed);
     spectrum::PLAIN_CW.store(cfg.plain_cw.unwrap_or(spectrum::PLAIN_CW_BY_BAND).min(spectrum::PLAIN_CW_BY_BAND), Ordering::Relaxed);
     // See RadioSettings::rit_enabled's doc comment -- computed here
     // (rather than after RadioSession::start, where these were
@@ -17433,6 +17433,11 @@ fn default_ps_hw_peak(protocol: u8) -> f64 {
         0.2899
     }
 }
+
+/// TX Delay (tx::TX_RF_DELAY_MS) for a radio with no saved value: a G2
+/// tester's request (2026-12), with TX Tail Delay 75 ms
+/// (RadioSettings::default). Saved configs keep their own.
+const DEFAULT_TX_RF_DELAY_MS: u32 = 30;
 
 /// Starting guess for the main panel's TX Power slider's upper bound,
 /// used only on first-ever connect to a given radio (MAC) before the
