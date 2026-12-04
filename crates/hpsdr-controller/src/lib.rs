@@ -48,15 +48,21 @@ pub enum ControllerKind {
     /// The ANAN G2 front panel: as Controller 2 V2, with other default
     /// actions.
     G2V1Panel,
+    /// The ANAN G2 Ultra (G2 MkII) front panel: a microcontroller on a
+    /// serial line that reports its knobs and buttons as CAT commands
+    /// (hpsdr-rs's g2panel.rs runs it). 6 dual encoders, the VFO knob and
+    /// up to 42 numbered buttons.
+    G2UltraPanel,
 }
 
 impl ControllerKind {
-    pub const ALL: [ControllerKind; 5] = [
+    pub const ALL: [ControllerKind; 6] = [
         ControllerKind::None,
         ControllerKind::Controller1,
         ControllerKind::Controller2V1,
         ControllerKind::Controller2V2,
         ControllerKind::G2V1Panel,
+        ControllerKind::G2UltraPanel,
     ];
 
     pub fn label(self) -> &'static str {
@@ -66,6 +72,20 @@ impl ControllerKind {
             ControllerKind::Controller2V1 => "Controller 2 V1",
             ControllerKind::Controller2V2 => "Controller 2 V2",
             ControllerKind::G2V1Panel => "G2 V1 front panel",
+            ControllerKind::G2UltraPanel => "G2 Ultra front panel (serial)",
+        }
+    }
+
+    /// Whether it's a panel on a serial line rather than GPIO lines.
+    pub fn uses_serial(self) -> bool {
+        self == ControllerKind::G2UltraPanel
+    }
+
+    /// How many encoder positions and switches its settings hold.
+    pub fn sizes(self) -> (usize, usize) {
+        match self {
+            ControllerKind::G2UltraPanel => (G2_ULTRA_ENCODERS, G2_ULTRA_BUTTONS),
+            _ => (MAX_ENCODERS, MAX_SWITCHES),
         }
     }
 
@@ -157,6 +177,45 @@ pub struct EncoderConfig {
 pub const MAX_ENCODERS: usize = 5;
 pub const MAX_SWITCHES: usize = 16;
 
+/// The G2 Ultra panel: encoders 0-5 are its dual knobs (the panel's
+/// encoder numbers 1-12: odd the inner knob, here `bottom`, even the
+/// outer, `top`), 6 the VFO knob. Switch `n` is the panel's button `n`.
+pub const G2_ULTRA_ENCODERS: usize = 7;
+pub const G2_ULTRA_VFO_ENCODER: usize = 6;
+pub const G2_ULTRA_BUTTONS: usize = 42;
+
+/// The G2 Ultra's knobs by their panel print, as encoders 0-5 above.
+/// Encoder 5 is the MULTI 2 knob while the panel's shift is on.
+pub const G2_ULTRA_ENCODER_NAMES: [&str; G2_ULTRA_ENCODERS] =
+    ["RX2 AF/AGC", "RX1 AF/AGC", "DRIVE/MULTI", "RIT/ATTN", "MULTI 2", "MULTI 2 (shift)", "VFO"];
+
+/// The G2 Ultra's buttons by their panel print, by button number; None
+/// for numbers the panel doesn't send. 14-25 are the keypad's function
+/// layer and 27-38 the same keys in its band layer.
+pub fn g2_ultra_button_name(n: usize) -> Option<&'static str> {
+    const KEYPAD: [&str; 12] =
+        ["160/MODE+", "80/FIL+", "60/BAND+", "40/MODE-", "30/FIL-", "20/BAND-", "17/A>B", "15/B>A", "12/SPLIT", "10/F1", "6/F2", "LF/HF/F3"];
+    Some(match n {
+        1 => "RX2 AF/AGC knob push",
+        2 => "RX1 AF/AGC knob push",
+        3 => "DRIVE/MULTI knob push",
+        4 => "ATU",
+        5 => "2TONE",
+        6 => "TUNE",
+        7 => "MOX",
+        8 => "CTUNE",
+        9 => "LOCK",
+        10 => "A/B",
+        11 => "RIT/XIT",
+        12 => "RIT/ATTN knob push",
+        13 => "MULTI 2 knob push",
+        14..=25 => KEYPAD[n - 14],
+        27..=38 => return Some(["Band: 160/MODE+", "Band: 80/FIL+", "Band: 60/BAND+", "Band: 40/MODE-", "Band: 30/FIL-", "Band: 20/BAND-", "Band: 17/A>B", "Band: 15/B>A", "Band: 12/SPLIT", "Band: 10/F1", "Band: 6/F2", "Band: LF/HF/F3"][n - 27]),
+        41 => "MULTI 2 knob push (shift)",
+        _ => return None,
+    })
+}
+
 /// Kept per computer (the controller is wired to it), in controller.json
 /// in the program's settings directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,6 +229,9 @@ pub struct ControllerConfig {
     pub i2c_address: u8,
     /// The GPIO line the MCP23017's interrupt output is wired to.
     pub i2c_irq_pin: u32,
+    /// A serial panel's port (the G2 Ultra's); empty to find it.
+    #[serde(default)]
+    pub serial_device: String,
 }
 
 impl Default for ControllerConfig {
@@ -344,6 +406,7 @@ impl ControllerConfig {
                     Some(FilterWidthDown), // GPB0 SW15
                 ]),
             ),
+            ControllerKind::G2UltraPanel => g2_ultra_defaults(),
         };
         ControllerConfig {
             kind,
@@ -352,6 +415,7 @@ impl ControllerConfig {
             i2c_device: "/dev/i2c-1".to_string(),
             i2c_address: 0x20,
             i2c_irq_pin: 15,
+            serial_device: String::new(),
         }
     }
 
@@ -362,8 +426,9 @@ impl ControllerConfig {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<ControllerConfig>(&s).ok())
             .unwrap_or_default();
-        cfg.encoders.resize(MAX_ENCODERS, EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW });
-        cfg.switches.resize(MAX_SWITCHES, NO_SW);
+        let (encoders, switches) = cfg.kind.sizes();
+        cfg.encoders.resize(encoders, EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW });
+        cfg.switches.resize(switches, NO_SW);
         cfg
     }
 
@@ -390,8 +455,70 @@ impl ControllerConfig {
             self.i2c_device.clone(),
             self.i2c_address,
             self.i2c_irq_pin,
+            self.serial_device.clone(),
         )
     }
+}
+
+/// The G2 Ultra panel's default actions, by its prints. Those with no
+/// action here (the second receiver's, MULTI, Two Tone, ATU, Lock, 60m,
+/// LF/HF) are left for the user to assign.
+fn g2_ultra_defaults() -> (Vec<EncoderConfig>, Vec<SwitchLine>) {
+    use MidiAction::*;
+    let dual = |inner: Option<MidiAction>, outer: Option<MidiAction>| EncoderConfig {
+        bottom: enc(true, 0, 0, inner, false),
+        top: enc(true, 0, 0, outer, false),
+        button: NO_SW,
+    };
+    let encoders = vec![
+        dual(None, None),                          // RX2 AF/AGC
+        dual(Some(AfGain), Some(AgcGain)),         // RX1 AF/AGC
+        dual(None, Some(TxDrive)),                 // DRIVE/MULTI
+        dual(Some(RitAdjust), Some(RfAttenuation)), // RIT/ATTN
+        dual(Some(FilterWidth), None),             // MULTI 2
+        dual(None, None),                          // MULTI 2 (shift)
+        EncoderConfig { bottom: enc(true, 0, 0, Some(VfoTune), false), top: NO_ENC, button: NO_SW },
+    ];
+    let mut switches = vec![NO_SW; G2_ULTRA_BUTTONS];
+    for (n, s) in switches.iter_mut().enumerate() {
+        if g2_ultra_button_name(n).is_some() {
+            s.enabled = true;
+        }
+    }
+    for (n, action) in [
+        (6, Tune),
+        (7, Mox),
+        (8, CtunToggle),
+        (10, VfoSwap),
+        (11, RitToggle),
+        (12, RitClear),
+        (14, ModeUp),
+        (15, FilterWidthUp),
+        (16, BandUp),
+        (17, ModeDown),
+        (18, FilterWidthDown),
+        (19, BandDown),
+        (20, VfoAtoB),
+        (21, VfoBtoA),
+        (22, Split),
+        (23, SnbToggle),
+        (24, NoiseBlankerCycle),
+        (25, NoiseReductionCycle),
+        (27, Band160m),
+        (28, Band80m),
+        (30, Band40m),
+        (31, Band30m),
+        (32, Band20m),
+        (33, Band17m),
+        (34, Band15m),
+        (35, Band12m),
+        (36, Band10m),
+        (37, Band6m),
+        (41, DiversityToggle),
+    ] {
+        switches[n].action = Some(action);
+    }
+    (encoders, switches)
 }
 
 /// A disabled button that still says which line piHPSDR wires it to.
@@ -625,6 +752,9 @@ mod linux {
         /// `consumer`: the program's name, shown as the lines' user (e.g.
         /// by gpioinfo).
         pub fn start(cfg: &ControllerConfig, consumer: &str) -> Result<Controller, String> {
+            if cfg.kind.uses_serial() {
+                return Err(format!("The {} is run by hpsdr-rs on the radio's own computer", cfg.kind.label()));
+            }
             let chip = find_gpio_chip()?;
             let mut roles: HashMap<u32, LineRole> = HashMap::new();
             let mut debounce: HashMap<u32, Duration> = HashMap::new();
@@ -1099,11 +1229,18 @@ mod tests {
     }
 
     #[test]
-    fn every_controller_has_five_encoders_and_sixteen_switches() {
+    fn every_controller_has_its_encoders_and_switches() {
         for kind in ControllerKind::ALL {
             let cfg = ControllerConfig::defaults(kind);
-            assert_eq!(cfg.encoders.len(), MAX_ENCODERS, "{kind:?}");
-            assert_eq!(cfg.switches.len(), MAX_SWITCHES, "{kind:?}");
+            let (encoders, switches) = kind.sizes();
+            assert_eq!(cfg.encoders.len(), encoders, "{kind:?}");
+            assert_eq!(cfg.switches.len(), switches, "{kind:?}");
+        }
+        // Every G2 Ultra default is on a button the panel has.
+        let g2 = ControllerConfig::defaults(ControllerKind::G2UltraPanel);
+        for (n, s) in g2.switches.iter().enumerate() {
+            assert_eq!(s.enabled, g2_ultra_button_name(n).is_some(), "button {n}");
+            assert!(s.enabled || s.action.is_none(), "button {n}");
         }
         // The MCP23017 switch bits are each used once.
         let mut all = 0u16;

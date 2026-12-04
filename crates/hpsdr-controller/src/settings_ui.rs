@@ -73,14 +73,18 @@ pub fn settings_ui(
     let pin = |ui: &mut egui::Ui, value: &mut u32| {
         ui.add(egui::DragValue::new(value).range(0..=53).prefix("GPIO "));
     };
+    // A serial panel has no lines to set.
+    let serial = cfg.kind.uses_serial();
     let encoder_cell = |ui: &mut egui::Ui, salt: (&str, usize), e: &mut EncoderLines| {
         if !e.enabled {
             ui.weak("--");
             return;
         }
         ui.horizontal(|ui| {
-            pin(ui, &mut e.pin_a);
-            pin(ui, &mut e.pin_b);
+            if !serial {
+                pin(ui, &mut e.pin_a);
+                pin(ui, &mut e.pin_b);
+            }
             action_combo(ui, salt, &mut e.action, &knob_choices);
             if e.action.is_some_and(|a| WHEEL_ACTIONS.contains(&a)) {
                 ui.add(
@@ -114,34 +118,49 @@ pub fn settings_ui(
     if cfg.kind != ControllerKind::None {
         ui.add_space(8.0);
         ui.strong("Encoders");
-        ui.weak("Each with its A and B lines; turning one moves its action's setting, or tunes.");
+        if serial {
+            ui.weak("Turning one moves its action's setting, or tunes. Their push buttons are with the buttons below.");
+        } else {
+            ui.weak("Each with its A and B lines; turning one moves its action's setting, or tunes.");
+        }
         egui::Grid::new("controller_encoders").striped(true).show(ui, |ui| {
             ui.label("");
-            ui.label("Bottom (or only)");
-            ui.label("Top");
-            ui.label("Push button");
+            if serial {
+                ui.label("Inner knob (or only)");
+                ui.label("Outer knob");
+            } else {
+                ui.label("Bottom (or only)");
+                ui.label("Top");
+                ui.label("Push button");
+            }
             ui.end_row();
             for (i, e) in cfg.encoders.iter_mut().enumerate() {
                 if !e.bottom.enabled && !e.top.enabled && !e.button.enabled {
                     continue;
                 }
-                ui.label(if e.bottom.action == Some(MidiAction::VfoTune) && !e.top.enabled {
+                ui.label(if serial {
+                    crate::G2_ULTRA_ENCODER_NAMES.get(i).copied().unwrap_or("?").to_string()
+                } else if e.bottom.action == Some(MidiAction::VfoTune) && !e.top.enabled {
                     "VFO".to_string()
                 } else {
                     format!("Encoder {}", i + 1)
                 });
                 encoder_cell(ui, ("enc_bottom", i), &mut e.bottom);
                 encoder_cell(ui, ("enc_top", i), &mut e.top);
-                button_cell(ui, ("enc_button", i), &mut e.button, true);
+                if !serial {
+                    button_cell(ui, ("enc_button", i), &mut e.button, true);
+                }
                 ui.end_row();
             }
         });
 
         ui.add_space(8.0);
         let i2c = cfg.kind.uses_i2c();
-        ui.strong("Switches");
+        ui.strong(if serial { "Buttons" } else { "Switches" });
         if i2c {
             ui.weak("On the MCP23017, by its input.");
+        } else if serial {
+            ui.weak("By the panel's print. The keypad sends different buttons with its Band layer on.");
         }
         egui::Grid::new("controller_switches").striped(true).show(ui, |ui| {
             let mut column = 0;
@@ -151,10 +170,12 @@ pub fn settings_ui(
                 }
                 ui.label(if i2c {
                     crate::i2c_switch_pin_name(crate::I2C_SWITCH_BITS[i])
+                } else if serial {
+                    crate::g2_ultra_button_name(i).unwrap_or("?").to_string()
                 } else {
                     format!("Switch {}", i + 1)
                 });
-                button_cell(ui, ("switch", i), s, !i2c);
+                button_cell(ui, ("switch", i), s, !i2c && !serial);
                 column += 1;
                 if column % 2 == 0 {
                     ui.end_row();
@@ -173,11 +194,29 @@ pub fn settings_ui(
                 pin(ui, &mut cfg.i2c_irq_pin);
             });
         }
-        ui.weak(
-            "Lines are Broadcom GPIO numbers, as piHPSDR's. On a Raspberry Pi 5 GPIO 20 may be unavailable: \
-             rewire that encoder line to GPIO 14 and set it here. Your user needs to be in the 'gpio' and \
-             'i2c' groups, and I2C enabled (raspi-config).",
-        );
+        if serial {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label("Serial port:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut cfg.serial_device)
+                        .hint_text("found automatically")
+                        .desired_width(260.0),
+                )
+                .on_hover_text(
+                    "Leave empty to use the first of /dev/serial/by-id/g2-front-9600, \
+                     /dev/serial/by-id/g2-front-115200, /dev/ttyAMA1, /dev/ttyS3 and /dev/ttyS7 that exists. \
+                     A port of your own runs at 9600 baud.",
+                );
+            });
+            ui.weak("Your user needs to be in the 'dialout' group to open the panel's serial port.");
+        } else {
+            ui.weak(
+                "Lines are Broadcom GPIO numbers, as piHPSDR's. On a Raspberry Pi 5 GPIO 20 may be unavailable: \
+                 rewire that encoder line to GPIO 14 and set it here. Your user needs to be in the 'gpio' and \
+                 'i2c' groups, and I2C enabled (raspi-config).",
+            );
+        }
     }
 
 }

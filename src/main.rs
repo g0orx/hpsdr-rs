@@ -16,6 +16,7 @@ mod bootloader_ui;
 mod cat;
 mod config;
 mod controller;
+mod g2panel;
 mod cw_decoder;
 mod cw_encoder;
 mod debug_log;
@@ -2300,8 +2301,9 @@ fn dispatch_midi_event(connected: &mut ConnectedState, ev: RawMidiEvent, freq_hz
 fn render_controller_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool {
     ui.weak(
         "A piHPSDR front panel wired to this Raspberry Pi: rotary encoders and their push buttons on \
-         GPIO lines and, on Controller 2 and the G2 panel, 16 switches on an MCP23017 on I2C. Each knob, \
-         button and switch can do any of the MIDI actions. Kept on this computer.",
+         GPIO lines and, on Controller 2 and the G2 panel, 16 switches on an MCP23017 on I2C; or the \
+         G2 Ultra's front panel on its serial line. Each knob, button and switch can do any of the MIDI \
+         actions. Kept on this computer.",
     );
     ui.add_space(4.0);
     let before = connected.controller_config.clone();
@@ -2331,13 +2333,41 @@ fn render_controller_settings(ui: &mut egui::Ui, connected: &mut ConnectedState)
     true
 }
 
+/// A running front panel: GPIO lines (and an MCP23017), or the G2
+/// Ultra's serial panel (g2panel.rs).
+enum FrontPanel {
+    Gpio(controller::Controller),
+    G2Ultra(g2panel::G2Panel),
+}
+
+impl FrontPanel {
+    fn poll(&self) -> Vec<controller::ControllerEvent> {
+        match self {
+            FrontPanel::Gpio(c) => c.poll(),
+            FrontPanel::G2Ultra(p) => p.poll(),
+        }
+    }
+
+    fn status(&self) -> String {
+        match self {
+            FrontPanel::Gpio(c) => c.status(),
+            FrontPanel::G2Ultra(p) => p.status(),
+        }
+    }
+}
+
 /// Starts the front-panel controller `cfg` describes, if any: it and a
 /// status line for Settings -> Controller.
-fn start_controller(cfg: &controller::ControllerConfig) -> (Option<controller::Controller>, String) {
+fn start_controller(cfg: &controller::ControllerConfig) -> (Option<FrontPanel>, String) {
     if cfg.kind == controller::ControllerKind::None {
         return (None, "No controller".to_string());
     }
-    match controller::Controller::start(cfg, "hpsdr-rs") {
+    let started = if cfg.kind.uses_serial() {
+        g2panel::G2Panel::start(cfg).map(FrontPanel::G2Ultra)
+    } else {
+        controller::Controller::start(cfg, "hpsdr-rs").map(FrontPanel::Gpio)
+    };
+    match started {
         Ok(c) => {
             let status = c.status();
             (Some(c), status)
@@ -2347,6 +2377,22 @@ fn start_controller(cfg: &controller::ControllerConfig) -> (Option<controller::C
             (None, e)
         }
     }
+}
+
+/// The G2 Ultra panel's LEDs, from the radio's state, once a frame (only
+/// changes are sent to the panel).
+fn update_g2_panel_leds(connected: &ConnectedState) {
+    let Some(FrontPanel::G2Ultra(panel)) = &connected.controller else { return };
+    panel.set_leds(g2panel::G2Leds {
+        mox: connected.session.mox.load(Ordering::Relaxed),
+        tune: connected.tune_active,
+        puresignal: connected.puresignal_enabled,
+        rit: connected.rit_enabled,
+        xit: connected.xit_enabled,
+        // This program's receiver is always VFO A's.
+        rx1: true,
+        lock: connected.vfo_a_lock,
+    });
 }
 
 /// The VFO steps to choose from (Hz), as piHPSDR's: 9 kHz for MW
@@ -3450,7 +3496,7 @@ struct ConnectedState {
     /// controller.rs): its setup (per computer, controller.json), the
     /// running hardware, and what starting it said.
     controller_config: controller::ControllerConfig,
-    controller: Option<controller::Controller>,
+    controller: Option<FrontPanel>,
     controller_status: String,
     /// Settings -> MIDI's "learn mode" scratch state -- UI-only, never
     /// persisted (see MidiLearnState's own doc comment).
@@ -6617,6 +6663,7 @@ impl eframe::App for HpsdrApp {
                 for ev in controller_events {
                     dispatch_controller_event(connected, ev, freq_hz, sample_rate, passband);
                 }
+                update_g2_panel_leds(connected);
                 midi_feedback(connected);
 
                 if track_gain_per_mode(&connected.spectrum, &mut connected.gain_memory, &mut connected.gain_mode) {
