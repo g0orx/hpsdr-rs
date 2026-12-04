@@ -1883,6 +1883,7 @@ fn swap_vfos(connected: &mut ConnectedState, freq_hz: u32, sample_rate: u32, pas
 /// ConnectedState::audio_output_device's doc comment on why it doesn't
 /// follow the RX output device).
 fn set_tx_monitor(connected: &mut ConnectedState, on: bool) {
+    connected.tx_monitor_on = on;
     if !on {
         connected.tx_audio_monitor_output = None;
     } else if connected.tx_audio_monitor_output.is_none() {
@@ -2383,7 +2384,7 @@ fn start_controller(cfg: &controller::ControllerConfig) -> (Option<FrontPanel>, 
 /// RX audio to radio" are both on (TxHandle::set_radio_monitor).
 fn update_radio_monitor(connected: &ConnectedState) {
     let Some(tx) = &connected.tx_handle else { return };
-    let on = connected.tx_audio_monitor_output.is_some()
+    let on = connected.tx_monitor_on
         && connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed);
     tx.set_radio_monitor(on.then(|| Arc::clone(&connected.session.rx_audio_to_radio)));
 }
@@ -3554,6 +3555,11 @@ struct ConnectedState {
     /// TX audio while transmitting is naturally only useful set up
     /// through headphones/a mixer, not the radio's own speaker path.
     tx_audio_monitor_output: Option<AudioOutput>,
+    /// Monitor TX Audio is ticked. Not tx_audio_monitor_output.is_some():
+    /// the monitor also goes to the radio (update_radio_monitor), which
+    /// must work when this computer's own output can't be opened (a G2's
+    /// Pi with nothing on its sound output).
+    tx_monitor_on: bool,
     rigctl_server: Option<RigctlServer>,
     tci_server: Option<TciServer>,
     cat_server: Option<CatServer>,
@@ -5568,6 +5574,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 audio_output,
                 audio_output_device,
                 tx_audio_monitor_output: None,
+                tx_monitor_on: false,
                 rigctl_server,
                 tci_server,
                 cat_server,
@@ -6282,7 +6289,7 @@ impl eframe::App for HpsdrApp {
                         tune_power_percent: connected.tune_power_percent,
                         split: connected.split,
                         tx_on_vfo_b: tx_on_vfo_b(connected),
-                        monitor: connected.tx_audio_monitor_output.is_some(),
+                        monitor: connected.tx_monitor_on,
                         monitor_volume: connected.tx_monitor_volume,
                         rx_att: rx_att_info(connected),
                         tx_filter: {
@@ -13417,6 +13424,7 @@ impl eframe::App for HpsdrApp {
                                             connected.ptt_held = false;
                                             connected.tx_handle = None;
                                             connected.tx_audio_monitor_output = None;
+                                            connected.tx_monitor_on = false;
                                             connected.mic_input = None;
                                             connected.tx_enabled = false;
                                             // tx_handle is gone regardless, but tune_active/
@@ -13512,7 +13520,7 @@ impl eframe::App for HpsdrApp {
                                     // source audio" apart from "introduced downstream".
                                     if connected.tx_handle.is_some() {
                                         ui.add_space(8.0);
-                                        let mut monitoring = connected.tx_audio_monitor_output.is_some();
+                                        let mut monitoring = connected.tx_monitor_on;
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut monitoring, "Monitor TX Audio").changed() {
                                                 set_tx_monitor(connected, monitoring);

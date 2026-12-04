@@ -6410,8 +6410,8 @@ fn p2_audio_packet(seq: u32, rx_audio: &Mutex<VecDeque<f32>>) -> [u8; P2_AUDIO_P
     p
 }
 
-/// Streams locally-demodulated RX audio to the radio's own local audio
-/// output while (and only while) MOX is clear and
+/// Streams locally-demodulated RX audio (and, while transmitting, the TX
+/// monitor) to the radio's own local audio output while
 /// send_rx_audio_to_radio is on -- see RadioSession::
 /// send_rx_audio_to_radio's doc comment. Same absolute-deadline pacing
 /// approach as p2_tx_iq_loop, for the same reason (avoid jitter baked
@@ -6485,7 +6485,12 @@ fn p2_rx_audio_loop(
             warmed_up = false;
             continue;
         }
-        if mox_on || !send_rx_audio_to_radio.load(Ordering::Relaxed) || !powered.load(Ordering::Relaxed) {
+        // Kept streaming while transmitting (not CW, above): the queue
+        // then carries the TX monitor (tx::TxHandle::set_radio_monitor),
+        // or runs dry and sends silence, as piHPSDR. REAL REPORT (G2
+        // tester): the monitor was queued but never sent, because this
+        // loop stopped during MOX.
+        if !send_rx_audio_to_radio.load(Ordering::Relaxed) || !powered.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(20));
             next_send = Instant::now();
             warmed_up = false;
