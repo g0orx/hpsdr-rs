@@ -6463,9 +6463,17 @@ fn p2_rx_audio_loop(
     // so each fresh start gets its own cushion rather than trusting
     // whatever's left in the queue from before.
     let mut warmed_up = false;
+    let mut was_mox = false;
 
     while !stop.load(Ordering::Relaxed) {
         let mox_on = mox.load(Ordering::Relaxed);
+        // Nothing reaches the queue from the receiver while transmitting
+        // (spectrum.rs), so at the end of an over it starts from empty:
+        // build the cushion again.
+        if was_mox && !mox_on {
+            warmed_up = false;
+        }
+        was_mox = mox_on;
         // See this function's own doc comment -- keep the stream
         // flowing (silence) during CW TX specifically, regardless of
         // send_rx_audio_to_radio, so the radio's own internal keyer

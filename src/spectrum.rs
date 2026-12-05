@@ -2436,7 +2436,13 @@ fn run(
                     }
                     tci_out.push_back((l, r));
                 }
-                if let Some(radio_out) = radio_out.as_mut() {
+                // Not while transmitting (Duplex aside): the radio then
+                // gets the TX monitor through this queue, or silence.
+                // REAL REPORT (G2, TX monitor): this went on adding the
+                // muted receiver's silence alongside the monitor, twice
+                // the rate the radio plays, so the queue sat full -- 0.3 s
+                // behind -- and dropped audio.
+                if let Some(radio_out) = radio_out.as_mut().filter(|_| !mute_all) {
                     let mono_gained = (mono * params.gain).clamp(-1.0, 1.0);
                     let filtered = radio_audio_lpf.feed(mono_gained);
                     if radio_out.len() >= AUDIO_BUFFER_CAPACITY {

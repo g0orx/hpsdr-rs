@@ -2088,6 +2088,9 @@ fn run(
     // PureSignal: when MOX went active most recently -- None while
     // idle. See below for why this matters.
     let mut mox_active_since: Option<Instant> = None;
+    // See TxHandle::set_radio_monitor: whether the last chunk was sent
+    // while transmitting, to start each over on an empty queue.
+    let mut monitor_mox = false;
     // When MOX last went active, for TX_RF_DELAY_MS.
     let mut keyed_since: Option<Instant> = None;
     // piHPSDR's transmitter.c documents a real ordering requirement
@@ -2397,9 +2400,15 @@ fn run(
                 wave.push_back(sample);
             }
             // See TxHandle::set_radio_monitor.
-            if mox.load(Ordering::Relaxed) {
+            let mox_now = mox.load(Ordering::Relaxed);
+            if mox_now {
                 if let Some(queue) = radio_monitor.lock().unwrap().as_ref() {
                     let mut q = queue.lock().unwrap();
+                    // Received audio still queued from before the over
+                    // would only delay the monitor behind it.
+                    if !monitor_mox {
+                        q.clear();
+                    }
                     for &sample in chunk.iter() {
                         if q.len() >= RADIO_MONITOR_CAPACITY {
                             q.pop_front();
@@ -2408,6 +2417,7 @@ fn run(
                     }
                 }
             }
+            monitor_mox = mox_now;
         }
         chunks_this_window += 1;
         if starve_window_start.elapsed() >= Duration::from_secs(1) {
