@@ -1904,6 +1904,7 @@ fn push_tx_settings(tx: &TxHandle, connected: &ConnectedState) {
     tx.set_compressor_gain_db(connected.tx_compressor_gain_db);
     tx.set_cessb_enabled(connected.tx_cessb_enabled);
     tx.set_filter(connected.tx_filter.edges());
+    tx.set_tune_on_dial(connected.tune_on_dial);
 }
 
 /// The TX settings as they are now, as a profile named `name`.
@@ -4043,6 +4044,8 @@ struct ConnectedState {
     /// Power slider was set to when TUNE was pressed (pre_tune_power_watts
     /// below) -- see Config::tune_power_percent.
     tune_power_percent: u32,
+    /// See Config::tune_on_dial.
+    tune_on_dial: bool,
     /// SWR threshold (e.g. 3.0 = 3:1) above which the TX power meter's
     /// needle/readout turn red -- see draw_power_meter and
     /// Config::max_swr.
@@ -5400,6 +5403,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                     tx_handle.set_compressor_gain_db(tx_compressor_gain_db);
                     tx_handle.set_cessb_enabled(tx_cessb_enabled);
                     tx_handle.set_filter(tx_filter.edges());
+                    tx_handle.set_tune_on_dial(cfg.tune_on_dial.unwrap_or(false));
                     // Apply a previously-saved correction table
                     // immediately, if PS is enabled and one exists for
                     // this radio -- see TxHandle::restore_ps_corr's doc
@@ -5708,6 +5712,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                     cfg.max_tx_power_watts.unwrap_or_else(|| default_max_tx_power_watts(device.board))
                 },
                 tune_power_percent: cfg.tune_power_percent.unwrap_or(20),
+                tune_on_dial: cfg.tune_on_dial.unwrap_or(false),
                 max_swr: cfg.max_swr.unwrap_or(3.0),
                 ozy_firmware_path: cfg.ozy_firmware_path.clone(),
                 ozy_fpga_path: cfg.ozy_fpga_path.clone(),
@@ -12975,6 +12980,21 @@ impl eframe::App for HpsdrApp {
                                             settings_changed = true;
                                         }
                                     });
+                                    // See tx::TxParams::tune_on_dial.
+                                    if ui
+                                        .checkbox(&mut connected.tune_on_dial, "Tune on dial frequency")
+                                        .on_hover_text(
+                                            "Tune sends a carrier on the TX dial frequency, \
+                                             not in the middle of the TX filter. CW always \
+                                             tunes on its carrier.",
+                                        )
+                                        .changed()
+                                    {
+                                        if let Some(tx) = &connected.tx_handle {
+                                            tx.set_tune_on_dial(connected.tune_on_dial);
+                                        }
+                                        settings_changed = true;
+                                    }
                                     ui.add_space(8.0);
 
                                     ui.horizontal(|ui| {
@@ -14960,6 +14980,7 @@ impl eframe::App for HpsdrApp {
                         pa_drive_adjust: connected.pa_drive_adjust.clone(),
                         max_tx_power_watts: Some(connected.max_tx_power_watts),
                         tune_power_percent: Some(connected.tune_power_percent),
+                        tune_on_dial: Some(connected.tune_on_dial),
                         max_swr: Some(connected.max_swr),
                         ozy_firmware_path: connected.ozy_firmware_path.clone(),
                         ozy_fpga_path: connected.ozy_fpga_path.clone(),
