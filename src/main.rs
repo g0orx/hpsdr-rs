@@ -4208,6 +4208,11 @@ struct ConnectedState {
     /// dropping it first), so a stale true never survives into a later
     /// manual PTT.
     cw_break_in_active: bool,
+    /// MOX was keyed by the radio's PTT input outside CW (a footswitch,
+    /// the mic's PTT) -- releasing it unkeys only then.
+    radio_ptt_mox: bool,
+    /// The radio's PTT input as last seen, for its edges.
+    radio_ptt_was: bool,
     /// When the CURRENT continuous streak of the key/paddle contacts
     /// (session.cw_paddle_contacts) being closed began -- None whenever
     /// they're open. Used
@@ -5831,6 +5836,8 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 pre_tune_power_watts: None,
                 two_tone_active: false,
                 cw_break_in_active: false,
+                radio_ptt_mox: false,
+                radio_ptt_was: false,
                 cw_ptt_continuous_since: None,
                 cw_stuck_key_lockout: false,
                 cw_text_messages: cfg.cw_text_messages.clone().map(|m| m.unwrap_or_default()),
@@ -6261,6 +6268,40 @@ impl eframe::App for HpsdrApp {
                     connected.session.force_mox_off();
                     connected.cw_break_in_active = false;
                 }
+                // The radio's PTT input (a footswitch, the mic's PTT button)
+                // outside CW: it keys and unkeys MOX on its edges, as
+                // piHPSDR (new_protocol.c, radio_ptt). REAL REPORT (G2):
+                // the footswitch did nothing in SSB -- the bit was only
+                // read in CW, for break-in above. Releasing it only unkeys
+                // what it keyed, so it can't end a MOX from the button,
+                // spacebar, Tune or CAT/TCI.
+                // Release is honoured in any mode, in case the mode went
+                // to CW while it was held.
+                if radio_keyed != connected.radio_ptt_was {
+                    if radio_keyed {
+                        if !cw_mode_now
+                            && !connected.session.mox_active()
+                            && connected.tx_enabled
+                            && connected.tx_handle.is_some()
+                            && tx_frequency_allowed(
+                                connected.session.tx_frequency_hz.load(Ordering::Relaxed),
+                                connected.allow_out_of_band_tx.load(Ordering::Relaxed),
+                            )
+                        {
+                            connected.session.set_mox(true);
+                            connected.radio_ptt_mox = true;
+                        }
+                    } else if connected.radio_ptt_mox {
+                        connected.session.set_mox(false);
+                        connected.radio_ptt_mox = false;
+                    }
+                }
+                // MOX ended some other way (the button, a mode change to
+                // CW...): the PTT input no longer owns it.
+                if connected.radio_ptt_mox && !connected.session.mox_active() {
+                    connected.radio_ptt_mox = false;
+                }
+                connected.radio_ptt_was = radio_keyed;
                 // A stale true must never survive mox dropping for some
                 // OTHER reason (manual PTT toggle, Tune ending, a
                 // disconnect, etc.) -- otherwise a later, unrelated
@@ -13569,13 +13610,14 @@ impl eframe::App for HpsdrApp {
                                     }
 
                                     // Radio mic connector config (PTT enable, tip/ring wiring,
-                                    // bias) -- standard Angelia/Orion/Orion2 boards only, matching
-                                    // piHPSDR's own UI gating (radio_menu.c) for the same controls.
+                                    // bias) -- standard Angelia/Orion/Orion2 boards and the G2
+                                    // (Saturn) only, matching piHPSDR's own UI gating
+                                    // (radio_menu.c) for the same controls.
                                     // See radio::RadioSession::mic_ptt_enabled/mic_bias_enabled/
                                     // mic_ptt_on_tip's doc comments for the exact wire encoding.
                                     if matches!(
                                         connected.device.board,
-                                        Boards::Angelia | Boards::Orion | Boards::Orion2
+                                        Boards::Angelia | Boards::Orion | Boards::Orion2 | Boards::Saturn
                                     ) {
                                         ui.add_space(8.0);
                                         ui.separator();
