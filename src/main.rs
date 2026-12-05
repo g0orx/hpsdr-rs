@@ -2562,11 +2562,32 @@ fn dispatch_controller_event(
                 passband,
             );
         }
-        ControllerEvent::Turned(_, steps) if KNOB_ACTIONS.contains(&action) => {
+        // A knob action moved by its 0-127 position. Where the setting is
+        // rounded (whole watts, dB, WPM...), one position can land back on
+        // the same setting and so the same position: keep going the same
+        // way until the setting changes. REAL REPORT (G2 Ultra panel): TX
+        // drive at 25 W of 100 W is position 32; position 33 is 25.98 W,
+        // truncated to 25 W, so the knob could only ever turn it down.
+        ControllerEvent::Turned(_, steps) if steps != 0 && KNOB_ACTIONS.contains(&action) => {
             let Some(now) = midi_knob_value(connected, action) else { return };
-            let value = (now as i32 + steps).clamp(0, 127) as u8;
-            if value != now {
-                apply_midi_binding(connected, binding(MidiBindingKind::Knob, 1.0), raw(value), freq_hz, sample_rate, passband);
+            let mut value = (now as i32 + steps).clamp(0, 127);
+            while value != now as i32 {
+                apply_midi_binding(
+                    connected,
+                    binding(MidiBindingKind::Knob, 1.0),
+                    raw(value as u8),
+                    freq_hz,
+                    sample_rate,
+                    passband,
+                );
+                if midi_knob_value(connected, action) != Some(now) {
+                    break;
+                }
+                let next = (value + steps.signum()).clamp(0, 127);
+                if next == value {
+                    break;
+                }
+                value = next;
             }
         }
         _ => {}
@@ -2767,7 +2788,10 @@ fn apply_midi_binding(
             connected.width_memory.insert(current_mode.label().to_string(), width);
         }
         MidiAction::FilterWidth => {
-            let width = midi_knob_range(ev.value, 50.0, spectrum::max_width_hz(current_mode));
+            // Whole 10 Hz: REAL REPORT (G2 Ultra panel), the width showed
+            // as e.g. 2505.51 Hz.
+            let max = spectrum::max_width_hz(current_mode);
+            let width = (midi_knob_range(ev.value, 50.0, max) / 10.0).round().clamp(5.0, max / 10.0) * 10.0;
             connected.spectrum.set_width_hz(width);
             if let Some(tx) = &connected.tx_handle {
                 tx.set_width_hz(width);
