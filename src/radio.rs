@@ -1308,7 +1308,8 @@ pub struct RadioSession {
     /// element sidetone timing during a held Iambic squeeze. NOT used
     /// for any real keying decision anywhere -- the radio's own
     /// internal keyer alone still owns that, via cw_ptt_active/mox as
-    /// before.
+    /// before. main.rs's stuck-key protection (CW_STUCK_KEY_TIMEOUT)
+    /// also times it: contacts closed for 10 s is a stuck key.
     pub cw_paddle_contacts: Arc<AtomicU8>,
     /// P2 only (byte 4, bits 0x40/0x20 of the incoming High-Priority
     /// status packet, confirmed against piHPSDR's new_protocol.c --

@@ -266,8 +266,9 @@ fn resolved_pa_drive_adjust_db(
 /// about that number; this is just a fixed-size settings-UI/config cap).
 const MAX_XVTRS: usize = 8;
 
-/// How long session.cw_ptt_active is allowed to stay continuously true
-/// before the CW break-in logic treats it as a stuck key (e.g. a bad
+/// How long the radio's key/paddle contacts (session.cw_paddle_contacts)
+/// may stay continuously closed, while the radio is keyed, before the
+/// CW break-in logic treats it as a stuck key (e.g. a bad
 /// paddle connector or a genuinely shorted contact, not real sending)
 /// and forcibly de-arms the radio's internal keyer -- see
 /// ConnectedState::cw_stuck_key_lockout's doc comment for the full
@@ -286,6 +287,14 @@ const MAX_XVTRS: usize = 8;
 /// this), while still being short enough that a genuine stuck key
 /// can't run unbounded. Not exposed as a setting -- ask if a different
 /// value is wanted.
+///
+/// REAL REPORT (G2, Winkeyer into the KEY jack, DXLog macros): this
+/// used to time session.cw_ptt_active, the radio's PTT. With break-in
+/// that stays up through a whole over, so any over longer than 10 s --
+/// a long CQ macro, a rag-chew -- tripped the lockout, and the radio
+/// dropped to receive for a second mid-sending or lost the last
+/// characters. The contacts open between every element of normal
+/// sending; only a stuck key keeps them closed.
 const CW_STUCK_KEY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Longest frequency the keypad entry popup accepts, in digits -- 11
@@ -4175,8 +4184,9 @@ struct ConnectedState {
     /// dropping it first), so a stale true never survives into a later
     /// manual PTT.
     cw_break_in_active: bool,
-    /// When the CURRENT continuous streak of session.cw_ptt_active
-    /// being true began -- None whenever it's currently false. Used
+    /// When the CURRENT continuous streak of the key/paddle contacts
+    /// (session.cw_paddle_contacts) being closed began -- None whenever
+    /// they're open. Used
     /// only for CW_STUCK_KEY_TIMEOUT (see its own doc comment); the
     /// break-in mirror itself no longer needs a timestamp at all, since
     /// it just mirrors the radio's own already-timed keying status
@@ -4187,9 +4197,8 @@ struct ConnectedState {
     /// While true, forces session.cw_mode_active off regardless of the
     /// actual mode selector, de-arming the radio's internal keyer (the
     /// only lever this app has over it once armed) so its own FPGA
-    /// drops PTT on its own. Cleared the instant session.cw_ptt_active
-    /// is next observed false (whether that's a real paddle release or
-    /// the radio responding to being de-armed), at which point normal
+    /// drops PTT on its own. Cleared the instant the contacts are next
+    /// seen open (the key released or unstuck), at which point normal
     /// arming resumes -- if the paddle is still genuinely stuck, this
     /// will simply retrigger after another full timeout, giving a
     /// bounded on/off cycle rather than a single permanent lockout, but
@@ -6146,9 +6155,10 @@ impl eframe::App for HpsdrApp {
                 // below, so a stuck paddle is caught the same way
                 // regardless of exactly when CW mode was selected.
                 let radio_keyed = connected.session.cw_ptt_active.load(Ordering::Relaxed);
-                if radio_keyed {
+                let contacts_closed = connected.session.cw_paddle_contacts.load(Ordering::Relaxed) != 0;
+                if contacts_closed {
                     let since = *connected.cw_ptt_continuous_since.get_or_insert_with(Instant::now);
-                    if !connected.cw_stuck_key_lockout && since.elapsed() >= CW_STUCK_KEY_TIMEOUT {
+                    if radio_keyed && !connected.cw_stuck_key_lockout && since.elapsed() >= CW_STUCK_KEY_TIMEOUT {
                         eprintln!(
                             "radio: CW paddle held continuously for over {:.0}s -- disarming the internal keyer (stuck key protection) until it's released",
                             CW_STUCK_KEY_TIMEOUT.as_secs_f32()
