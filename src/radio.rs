@@ -147,6 +147,96 @@ const IQ_BUFFER_CAPACITY: usize = 12_000;
 /// latency without limit.
 const TX_IQ_BUFFER_CAPACITY: usize = 100_000;
 
+/// The end of an over: what is still queued for the radio when MOX drops.
+///
+/// REAL REPORT (ThetisLink tester, ANAN-7000DLE P2, measured): at PTT
+/// release the end of every transmission was missing on air and came out
+/// at the start of the next one instead. tx_iq still held the last tens
+/// of ms of IQ when MOX dropped, the sender stopped sending it, and it
+/// stayed queued until the next key-down; and WDSP's TXA chain still
+/// held the end of the speech (tx.rs). Now tx.rs runs the chain out into
+/// tx_iq when MOX drops (and sets `tail_queued`), and the sender (P1's
+/// sender_loop, P2's p2_tx_iq_loop, through TxDrain) keeps the radio
+/// keyed and sending until tx_iq is empty, then unkeys it once.
+/// `radio_keyed` says so meanwhile, for the P2 MOX bit and the receivers'
+/// mute (which would otherwise open while the radio still transmits).
+/// Boards whose sender doesn't drain leave `radio_keyed` false: readers
+/// always take `mox || radio_keyed`.
+#[derive(Clone, Default)]
+pub struct TxEnd {
+    /// The radio is keyed: MOX, or still sending the end of the over.
+    pub radio_keyed: Arc<AtomicBool>,
+    /// Set by tx.rs once the end of the over is in tx_iq (and at once
+    /// for an over with nothing to run out); cleared while transmitting.
+    pub tail_queued: Arc<AtomicBool>,
+    /// RadioSession::force_mox_off: unkey at once, nothing drained.
+    /// Cleared by the sender at the next key-down (CAT, TCI and MIDI set
+    /// `mox` directly, not through set_mox).
+    pub unkey_now: Arc<AtomicBool>,
+}
+
+impl TxEnd {
+    /// Whether the radio is transmitting: MOX, or the end of the over.
+    pub fn transmitting(&self, mox: &AtomicBool) -> bool {
+        mox.load(Ordering::Relaxed) || self.radio_keyed.load(Ordering::Relaxed)
+    }
+}
+
+/// How long the sender waits after MOX drops for tx.rs's run-out of the
+/// TXA chain (TxEnd::tail_queued) when tx_iq has run dry first.
+const TX_DRAIN_TAIL_WAIT: Duration = Duration::from_millis(100);
+/// The most the radio stays keyed after MOX drops, whatever is queued.
+const TX_DRAIN_MAX: Duration = Duration::from_millis(400);
+
+/// One sender's view of TxEnd: decides, packet by packet, whether the
+/// radio is keyed. See TxEnd.
+struct TxDrain {
+    end: TxEnd,
+    keyed: bool,
+    since: Option<Instant>,
+}
+
+impl TxDrain {
+    fn new(end: TxEnd) -> Self {
+        Self { end, keyed: false, since: None }
+    }
+
+    /// Whether the next packet keys the radio (and carries TX IQ).
+    /// `packet_floats`: the floats of tx_iq one packet takes; `cw`: CW
+    /// unkeys at once, for break-in's turnaround. When the drain ends,
+    /// whatever is left in tx_iq is dropped.
+    fn keyed(&mut self, mox: bool, cw: bool, tx_iq: &Mutex<VecDeque<f32>>, packet_floats: usize) -> bool {
+        if mox {
+            if !self.keyed {
+                self.keyed = true;
+                self.end.unkey_now.store(false, Ordering::Relaxed);
+                self.end.radio_keyed.store(true, Ordering::Relaxed);
+            }
+            self.since = None;
+            return true;
+        }
+        if !self.keyed {
+            return false;
+        }
+        let elapsed = self.since.get_or_insert_with(Instant::now).elapsed();
+        let queued = tx_iq.lock().unwrap().len();
+        let more = !cw
+            && !self.end.unkey_now.load(Ordering::Relaxed)
+            && elapsed < TX_DRAIN_MAX
+            && (queued >= packet_floats
+                || (queued > 0 && self.end.tail_queued.load(Ordering::Relaxed))
+                || (!self.end.tail_queued.load(Ordering::Relaxed) && elapsed < TX_DRAIN_TAIL_WAIT));
+        if more {
+            return true;
+        }
+        tx_iq.lock().unwrap().clear();
+        self.keyed = false;
+        self.since = None;
+        self.end.radio_keyed.store(false, Ordering::Relaxed);
+        false
+    }
+}
+
 /// Same "small, bounded, drop-oldest" reasoning as the other buffers
 /// here -- a backlog becomes added key-down latency, not something
 /// that self-corrects. Mono audio at 48kHz, ~0.5s, matching audio.rs's
@@ -968,6 +1058,8 @@ pub struct RadioSession {
     /// actually run mic audio through TXA or idle). Written from the
     /// UI's PTT control and from rigctl/TCI's set_ptt/trx commands.
     pub mox: Arc<AtomicBool>,
+    /// The end of an over, after MOX drops -- see TxEnd.
+    pub tx_end: TxEnd,
     /// Real request (issue #6): "a TX tail delay is needed... to keep
     /// the TX closed until the signal finishes the transmit" -- a
     /// residual beep from Tune's own tone was audible in RX audio right
@@ -1707,8 +1799,11 @@ impl RadioSession {
     ///   layered on top wouldn't just be redundant, it would actively
     ///   break CW at any real WPM (holding MOX through the start of the
     ///   next element instead of dropping between them).
+    ///
+    /// Nothing still queued is sent either (see TxEnd::unkey_now).
     pub fn force_mox_off(&self) {
         self.mox_tail_generation.fetch_add(1, Ordering::Relaxed);
+        self.tx_end.unkey_now.store(true, Ordering::Relaxed);
         self.mox.store(false, Ordering::Relaxed);
     }
 
@@ -2268,6 +2363,9 @@ fn start_protocol1(
     let sender_frequency = Arc::clone(&frequency_hz);
     let sender_tx_frequency = Arc::clone(&tx_frequency_hz);
     let sender_sample_rate = Arc::clone(&sample_rate);
+    // See TxEnd -- shared by sender_loop and the session.
+    let tx_end = TxEnd::default();
+    let sender_tx_end = tx_end.clone();
     let sender_mox = Arc::clone(&mox);
     let sender_tx_iq = Arc::clone(&tx_iq);
     let sender_rx_antenna = Arc::clone(&rx_antenna);
@@ -2317,6 +2415,7 @@ fn start_protocol1(
             sender_sample_rate,
             sender_mox,
             sender_tx_iq,
+            sender_tx_end,
             sender_active_receiver_count,
             sender_extra_frequencies_hz,
             sender_rx_antenna,
@@ -2435,6 +2534,7 @@ fn start_protocol1(
         ps_rx_feedback_iq,
         ps_tx_feedback_iq,
         mox,
+        tx_end,
         tx_tail_delay_ms,
         mox_tail_generation,
         mute_local_audio_for_tci,
@@ -2802,6 +2902,7 @@ fn start_protocol1_ozy_usb(
         ps_rx_feedback_iq,
         ps_tx_feedback_iq,
         mox,
+        tx_end: TxEnd::default(),
         tx_tail_delay_ms,
         mox_tail_generation,
         mute_local_audio_for_tci,
@@ -3082,6 +3183,7 @@ fn start_rx888_usb(
         ps_rx_feedback_iq,
         ps_tx_feedback_iq,
         mox,
+        tx_end: TxEnd::default(),
         tx_tail_delay_ms,
         mox_tail_generation,
         mute_local_audio_for_tci,
@@ -3329,6 +3431,7 @@ fn start_usb_dongle(
         ps_rx_feedback_iq,
         ps_tx_feedback_iq,
         mox,
+        tx_end: TxEnd::default(),
         tx_tail_delay_ms,
         mox_tail_generation,
         mute_local_audio_for_tci,
@@ -4111,6 +4214,10 @@ fn pluto_tx_loop(
                 warned = true;
             }
             warmed_up = false;
+            // Nothing queued while unkeyed is sent: this sender doesn't
+            // send the end of an over (radio.rs's TxEnd), so it mustn't
+            // start the next one.
+            tx_iq.lock().unwrap().clear();
             thread::sleep(Duration::from_millis(5));
             continue;
         }
@@ -5922,6 +6029,8 @@ fn sender_loop(
     sample_rate: Arc<AtomicU32>,
     mox: Arc<AtomicBool>,
     tx_iq: Arc<Mutex<VecDeque<f32>>>,
+    // See TxEnd.
+    tx_end: TxEnd,
     active_receiver_count: Arc<AtomicU32>,
     extra_frequencies_hz: Vec<Arc<AtomicU32>>,
     rx_antenna: Arc<AtomicU32>,
@@ -5999,6 +6108,7 @@ fn sender_loop(
     let mut current_receiver: u8 = 0;
     let mut rx_audio_pacer = RxAudioPacer::new();
     let mut tx_iq_pacer = TxIqPacer::new();
+    let mut tx_drain = TxDrain::new(tx_end);
     let mut hl2_iob = Hl2IoBoard::default();
 
     // Absolute-deadline pacing, not `thread::sleep(interval)` computed
@@ -6216,7 +6326,13 @@ fn sender_loop(
         // specifically with PureSignal/Diversity (receivers>1) active,
         // this is the first place to look.
         let interval = Duration::from_secs_f64(PACKET_SLOT_COUNT / 48_000.0);
-        let mox_on = mox.load(Ordering::Relaxed);
+        // MOX, or still sending the end of the over -- see TxEnd.
+        let mox_on = tx_drain.keyed(
+            mox.load(Ordering::Relaxed),
+            cw_mode_active.load(Ordering::Relaxed),
+            &tx_iq,
+            PACKET_SLOT_COUNT as usize * 2,
+        );
         let hl2_ak4951_codec_on = hl2_ak4951_codec.load(Ordering::Relaxed);
         // See RadioSession::send_rx_audio_to_radio's doc comment -- never
         // sent while transmitting (fill_tx_payload owns this slot then).
@@ -6768,6 +6884,11 @@ fn ozy_sender_loop(
         // samples), not scaled by current_rate/receivers.
         let interval = Duration::from_secs_f64(PACKET_SLOT_COUNT / 48_000.0);
         let mox_on = mox.load(Ordering::Relaxed);
+        // This sender doesn't send the end of an over (TxEnd): nothing
+        // queued while unkeyed may start the next one.
+        if !mox_on {
+            tx_iq.lock().unwrap().clear();
+        }
         let send_rx_audio = !mox_on && send_rx_audio_to_radio.load(Ordering::Relaxed);
         // See sender_loop's own identical comment -- always unity now
         // that interval is fixed to represent exactly 126 samples.
@@ -7648,6 +7769,9 @@ fn start_protocol2(
     let sender_extra_sample_rates = extra_sample_rates_hz.clone();
     let sender_extra_adcs = extra_adcs.clone();
     let sender_active_count = Arc::clone(&active_receiver_count);
+    // See TxEnd -- shared by p2_sender_loop, p2_tx_iq_loop and the session.
+    let tx_end = TxEnd::default();
+    let sender_tx_end = tx_end.clone();
     let sender_mox = Arc::clone(&mox);
     let sender_tx_power_watts = Arc::clone(&tx_power_watts);
     let sender_cw_keyer = Arc::clone(&cw_keyer);
@@ -7690,6 +7814,7 @@ fn start_protocol2(
             sender_extra_adcs,
             sender_active_count,
             sender_mox,
+            sender_tx_end,
             sender_tx_power_watts,
             sender_cw_keyer,
             sender_cw_mode_active,
@@ -7713,8 +7838,10 @@ fn start_protocol2(
     let tx_iq_stop = Arc::clone(&stop_flag);
     let tx_iq_mox = Arc::clone(&mox);
     let tx_iq_buffer = Arc::clone(&tx_iq);
+    let tx_iq_end = tx_end.clone();
+    let tx_iq_cw = Arc::clone(&cw_mode_active);
     let tx_iq_thread = thread::spawn(move || {
-        p2_tx_iq_loop(tx_iq_socket, radio_ip, tx_iq_mox, tx_iq_buffer, tx_iq_stop);
+        p2_tx_iq_loop(tx_iq_socket, radio_ip, tx_iq_mox, tx_iq_end, tx_iq_cw, tx_iq_buffer, tx_iq_stop);
     });
 
     let rx_audio_socket = socket.try_clone()?;
@@ -7820,6 +7947,7 @@ fn start_protocol2(
         ps_rx_feedback_iq,
         ps_tx_feedback_iq,
         mox,
+        tx_end,
         tx_tail_delay_ms,
         mox_tail_generation,
         mute_local_audio_for_tci,
@@ -8612,6 +8740,8 @@ fn p2_sender_loop(
     extra_adcs: Vec<Arc<AtomicU32>>,
     active_receiver_count: Arc<AtomicU32>,
     mox: Arc<AtomicBool>,
+    // See TxEnd: the MOX bit stays set while the end of the over goes out.
+    tx_end: TxEnd,
     tx_power_watts: Arc<AtomicU32>,
     cw_keyer: Arc<CwKeyerAtomics>,
     cw_mode_active: Arc<AtomicBool>,
@@ -8759,7 +8889,7 @@ fn p2_sender_loop(
         }
         // Live -- see this function's diversity_enabled doc comment.
         let now_diversity_enabled = diversity_enabled.load(Ordering::Relaxed);
-        let mox_on = mox.load(Ordering::Relaxed);
+        let mox_on = tx_end.transmitting(&mox);
         // Still no independent split-VFO control (no way to set a TX
         // frequency other than by CTUN-ing) -- but see
         // RadioSession::tx_frequency_hz's doc comment: this tracks the
@@ -9474,9 +9604,14 @@ fn p2_tx_iq_loop(
     socket: P2Socket,
     radio_ip: std::net::IpAddr,
     mox: Arc<AtomicBool>,
+    // See TxEnd: streams on after MOX drops until the end of the over is
+    // sent. `cw_mode_active`: not in CW (TxDrain::keyed).
+    tx_end: TxEnd,
+    cw_mode_active: Arc<AtomicBool>,
     tx_iq: Arc<Mutex<VecDeque<f32>>>,
     stop: Arc<AtomicBool>,
 ) {
+    let mut tx_drain = TxDrain::new(tx_end);
     let mut seq: u32 = 0;
     let interval = Duration::from_secs_f64(P2_DUC_SAMPLES_PER_FRAME as f64 / P2_DUC_RATE_HZ);
 
@@ -9515,7 +9650,14 @@ fn p2_tx_iq_loop(
     let mut warmed_up = false;
 
     while !stop.load(Ordering::Relaxed) {
-        if !mox.load(Ordering::Relaxed) {
+        let mox_now = mox.load(Ordering::Relaxed);
+        let keyed = tx_drain.keyed(
+            mox_now,
+            cw_mode_active.load(Ordering::Relaxed),
+            &tx_iq,
+            P2_DUC_SAMPLES_PER_FRAME * 2,
+        );
+        if !keyed {
             // Not transmitting -- nothing to stream. Check back soon
             // so the first DUC packet goes out promptly after PTT.
             thread::sleep(Duration::from_millis(20));
@@ -9532,7 +9674,8 @@ fn p2_tx_iq_loop(
 
         // *2: tx_iq stores interleaved I/Q floats, not pairs -- same
         // convention as p2_duc_packet's own starved check just below.
-        if !warmed_up && tx_iq.lock().unwrap().len() >= TX_PREBUFFER_PAIRS * 2 {
+        // The end of an over (MOX off) goes out at once, cushion or not.
+        if !warmed_up && (!mox_now || tx_iq.lock().unwrap().len() >= TX_PREBUFFER_PAIRS * 2) {
             warmed_up = true;
         }
 
@@ -9558,7 +9701,8 @@ fn p2_tx_iq_loop(
             eprintln!("tx: DUC IQ socket.send_to failed, stopping TX IQ streaming: {e}");
             return; // socket closed or radio gone; stop this thread
         }
-        if starved {
+        // The end of an over (MOX off) is padded with silence by design.
+        if starved && mox_now {
             starved_packets_this_window += 1;
         }
         packets_this_window += 1;
@@ -9592,6 +9736,70 @@ fn p2_tx_iq_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TxDrain (see TxEnd): keyed while MOX; after it drops, keyed until
+    /// tx_iq is sent once the tail is queued; not at all in CW or after
+    /// force_mox_off; never past TX_DRAIN_MAX.
+    #[test]
+    fn tx_drain_sends_the_end_of_the_over() {
+        let end = TxEnd::default();
+        let tx_iq = Mutex::new(VecDeque::new());
+        let mut d = TxDrain::new(end.clone());
+        assert!(!d.keyed(false, false, &tx_iq, 4));
+        assert!(d.keyed(true, false, &tx_iq, 4));
+        assert!(end.radio_keyed.load(Ordering::Relaxed));
+
+        // MOX off with 6 floats queued, tail not yet queued: keyed.
+        tx_iq.lock().unwrap().extend([0.1f32; 6]);
+        assert!(d.keyed(false, false, &tx_iq, 4));
+        tx_iq.lock().unwrap().drain(..4);
+        // 2 left (< one packet), tail not queued: waits for it.
+        assert!(d.keyed(false, false, &tx_iq, 4));
+        // Tail queued: the 2 left still go out, padded.
+        end.tail_queued.store(true, Ordering::Relaxed);
+        assert!(d.keyed(false, false, &tx_iq, 4));
+        tx_iq.lock().unwrap().clear();
+        // Empty and tail queued: unkeyed, once.
+        assert!(!d.keyed(false, false, &tx_iq, 4));
+        assert!(!end.radio_keyed.load(Ordering::Relaxed));
+        assert!(!d.keyed(false, false, &tx_iq, 4));
+
+        // CW: unkeyed at once, the queue dropped.
+        assert!(d.keyed(true, true, &tx_iq, 4));
+        tx_iq.lock().unwrap().extend([0.1f32; 40]);
+        assert!(!d.keyed(false, true, &tx_iq, 4));
+        assert!(tx_iq.lock().unwrap().is_empty());
+
+        // force_mox_off: the same; cleared again at the next key-down.
+        end.tail_queued.store(false, Ordering::Relaxed);
+        assert!(d.keyed(true, false, &tx_iq, 4));
+        tx_iq.lock().unwrap().extend([0.1f32; 40]);
+        end.unkey_now.store(true, Ordering::Relaxed);
+        assert!(!d.keyed(false, false, &tx_iq, 4));
+        assert!(d.keyed(true, false, &tx_iq, 4));
+        assert!(!end.unkey_now.load(Ordering::Relaxed));
+
+        // Tail never queued, queue empty: unkeyed after TX_DRAIN_TAIL_WAIT.
+        let start = Instant::now();
+        while d.keyed(false, false, &tx_iq, 4) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let waited = start.elapsed();
+        assert!(waited >= TX_DRAIN_TAIL_WAIT && waited < TX_DRAIN_MAX, "{waited:?}");
+
+        // Something keeps refilling the queue: unkeyed at TX_DRAIN_MAX.
+        assert!(d.keyed(true, false, &tx_iq, 4));
+        let start = Instant::now();
+        loop {
+            tx_iq.lock().unwrap().extend([0.1f32; 8]);
+            if !d.keyed(false, false, &tx_iq, 4) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let waited = start.elapsed();
+        assert!(waited >= TX_DRAIN_MAX && waited < TX_DRAIN_MAX + Duration::from_millis(100), "{waited:?}");
+    }
 
     /// What main.rs's connect decides for this Pluto: whether its FPGA
     /// rate conversion works (pluto::fpga_rate_conversion_ok).

@@ -3312,6 +3312,9 @@ struct ExtraReceiver {
     /// why this receiver's own audio_output (local playback) needs it
     /// just as much as the main receiver does.
     mox: Arc<std::sync::atomic::AtomicBool>,
+    /// RadioSession::tx_end.radio_keyed, for its SpectrumHandle (see
+    /// radio.rs's TxEnd).
+    radio_keyed: Arc<std::sync::atomic::AtomicBool>,
     /// Same Arc as RadioSession::mute_local_audio_for_tci -- same
     /// "kept here so change_extra_receiver_sample_rate can pass it to
     /// a rebuilt SpectrumHandle too" reasoning as `mox` above.
@@ -5076,6 +5079,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 settings.sample_rate as i32,
                 Some(Arc::clone(&session.rx_audio_to_radio)),
                 Arc::clone(&session.mox),
+                Arc::clone(&session.tx_end.radio_keyed),
                 Arc::clone(&session.mute_local_audio_for_tci),
             );
             let audio_output_device = cfg.audio_output_device.clone();
@@ -5466,6 +5470,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 duc_rate,
                 None,
                 Arc::clone(&session.mox),
+                Arc::clone(&session.tx_end.radio_keyed),
                 Arc::clone(&session.mute_local_audio_for_tci),
             );
             // A global setting (spectrum::cw_pitch_hz), not part of
@@ -5506,6 +5511,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                         Arc::clone(&session.ps_tx_feedback_iq),
                         ps_corr_path(device.mac),
                         Arc::clone(&session.cw_keyer),
+                        Arc::clone(&session.tx_end.tail_queued),
                     );
                     tx_handle.set_mic_gain(mic_gain);
                     tx_handle.set_monitor_volume(tx_monitor_volume);
@@ -13446,6 +13452,7 @@ impl eframe::App for HpsdrApp {
                                                 duc_rate,
                                                 None,
                                                 Arc::clone(&connected.session.mox),
+                                                Arc::clone(&connected.session.tx_end.radio_keyed),
                                                 Arc::clone(&connected.session.mute_local_audio_for_tci),
                                             );
                                             let mic_buffer = Arc::new(Mutex::new(VecDeque::new()));
@@ -13481,6 +13488,7 @@ impl eframe::App for HpsdrApp {
                                                         Arc::clone(&connected.session.ps_tx_feedback_iq),
                                                         ps_corr_path(connected.device.mac),
                                                         Arc::clone(&connected.session.cw_keyer),
+                                                        Arc::clone(&connected.session.tx_end.tail_queued),
                                                     );
                                                     tx_handle.set_mic_gain(connected.mic_gain);
                                                     tx_handle.set_monitor_volume(connected.tx_monitor_volume);
@@ -19871,6 +19879,7 @@ fn spawn_extra_receiver(
         rate_val as i32,
         None,
         Arc::clone(&session.mox),
+        Arc::clone(&session.tx_end.radio_keyed),
         Arc::clone(&session.mute_local_audio_for_tci),
     );
 
@@ -19936,6 +19945,7 @@ fn spawn_extra_receiver(
         frequency_min,
         frequency_max,
         mox: Arc::clone(&session.mox),
+        radio_keyed: Arc::clone(&session.tx_end.radio_keyed),
         mute_local_audio_for_tci: Arc::clone(&session.mute_local_audio_for_tci),
         spectrum,
         audio_output,
@@ -20092,6 +20102,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
         new_rate as i32,
         Some(Arc::clone(&connected.session.rx_audio_to_radio)),
         Arc::clone(&connected.session.mox),
+        Arc::clone(&connected.session.tx_end.radio_keyed),
         Arc::clone(&connected.session.mute_local_audio_for_tci),
     );
     spectrum.set_mode(mode);
@@ -20186,6 +20197,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
                 P1_DUC_RATE,
                 None,
                 Arc::clone(&connected.session.mox),
+                Arc::clone(&connected.session.tx_end.radio_keyed),
                 Arc::clone(&connected.session.mute_local_audio_for_tci),
             );
             {
@@ -20207,6 +20219,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
                     Arc::clone(&connected.session.ps_tx_feedback_iq),
                     ps_corr_path(connected.device.mac),
                     Arc::clone(&connected.session.cw_keyer),
+                    Arc::clone(&connected.session.tx_end.tail_queued),
                 );
                 tx_handle.set_mic_gain(mic_gain);
                 tx_handle.set_monitor_volume(connected.tx_monitor_volume);
@@ -20313,6 +20326,7 @@ fn change_extra_receiver_sample_rate(rx: &mut ExtraReceiver, new_rate: u32) {
         new_rate as i32,
         None,
         Arc::clone(&rx.mox),
+        Arc::clone(&rx.radio_keyed),
         Arc::clone(&rx.mute_local_audio_for_tci),
     );
     spectrum.set_mode(mode);
@@ -20995,6 +21009,7 @@ mod tests {
             None,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
         std::thread::sleep(std::time::Duration::from_secs(2));
         // Windowed-sinc low-pass for the decimation, cut off at 0.4 of the
@@ -21056,6 +21071,7 @@ mod tests {
             Arc::clone(&iq_buf),
             rate as i32,
             None,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );

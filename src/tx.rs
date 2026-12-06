@@ -118,7 +118,35 @@ const TX_FFT_SIZE: i32 = 2048;
 // this project (see radio.rs's IQ_BUFFER_CAPACITY comment): a backlog
 // here becomes added key-down latency, not something that
 // self-corrects.
-const TX_IQ_BUFFER_CAPACITY: usize = 100_000;
+const TX_IQ_BUFFER_CAPACITY: usize = 200_000;
+
+/// The end of a voice over (see radio.rs's TxEnd): when MOX drops, the
+/// audio already queued for it (a TCI client's lead, or the mic's) goes
+/// through the TXA chain, then blocks of silence until it has emptied --
+/// two blocks in a row below TXA_TAIL_QUIET_PEAK, at least
+/// TXA_TAIL_MIN_SILENT and at most TXA_TAIL_MAX_SILENT of them -- into
+/// tx_iq, which the sender sends before it unkeys. REAL REPORT
+/// (ThetisLink tester, measured): released mid-word the chain held 75-85
+/// ms of speech (needing 12 blocks of silence), and a TCI client 85-97 ms
+/// of queued audio; both used to come out at the start of the next over.
+/// The chain's own floor measured about 0.001.
+const TXA_TAIL_MIN_SILENT: usize = 3;
+const TXA_TAIL_MAX_SILENT: usize = 16;
+const TXA_TAIL_QUIET_PEAK: f32 = 0.002;
+/// The most queued audio sent on after MOX drops, in ms.
+const TXA_TAIL_MAX_QUEUED_MS: usize = 200;
+
+/// What the over now ending carried, for its end -- see
+/// TXA_TAIL_MIN_SILENT.
+#[derive(Clone, Copy)]
+enum Over {
+    /// Nothing through the TXA chain (CW, or released during TX delay).
+    Nothing,
+    /// Tune or Two Tone: the chain is emptied, its output dropped.
+    Carrier(TxParams),
+    /// Speech: its end goes out.
+    Voice(TxParams),
+}
 
 /// How long the TX thread may go without a pass of its loop, while
 /// transmitting, before the watchdog in TxHandle::start drops MOX. The
@@ -2079,6 +2107,9 @@ fn run(
     radio_monitor: Arc<Mutex<Option<Arc<Mutex<VecDeque<f32>>>>>>,
     // Bumped every pass of the loop below -- see TX_WATCHDOG_TIMEOUT.
     heartbeat: Arc<AtomicU64>,
+    // radio.rs's TxEnd::tail_queued: set once the end of an over is in
+    // tx_iq_out.
+    tail_queued: Arc<AtomicBool>,
 ) {
     let mut processor = TxProcessor::open(channel, protocol, mic_rate, duc_rate, ps_corr_path);
     let mut cw_text_gen = CwTextGen::new(Arc::clone(&cw_text_elements), Arc::clone(&cw_text_active), Arc::clone(&cw_text_busy));
@@ -2173,10 +2204,93 @@ fn run(
     // edge-triggered on ps.enabled's value, not on time or on whether
     // the previous attempt actually took).
     const PS_ENABLE_SETTLE: Duration = Duration::from_millis(100);
+    // The over in progress, None while idle -- see Over.
+    let mut over: Option<Over> = None;
 
     while !stop.load(Ordering::Relaxed) {
         heartbeat.fetch_add(1, Ordering::Relaxed);
         if !mox.load(Ordering::Relaxed) {
+            // The end of the over (see Over), before the queues are
+            // cleared below.
+            if let Some(ended) = over.take() {
+                let (p, send) = match ended {
+                    Over::Nothing => (None, false),
+                    Over::Carrier(p) => (Some(p), false),
+                    Over::Voice(p) => (Some(p), true),
+                };
+                if let Some(p) = p {
+                    let mut queued: Vec<f32> = Vec::new();
+                    if send {
+                        let source = tx_audio_source.load(Ordering::Relaxed);
+                        let mut take = |q: &Mutex<VecDeque<f32>>| queued.extend(q.lock().unwrap().drain(..));
+                        if source == TX_AUDIO_SOURCE_RADIO_MIC {
+                            take(&radio_mic_audio);
+                        } else if source == TX_AUDIO_SOURCE_LOCAL_MIC
+                            || tci_wants_mic.load(Ordering::Relaxed)
+                            || tci_tx_audio.lock().unwrap().is_empty()
+                        {
+                            take(&mic_buffer);
+                        } else {
+                            take(&tci_tx_audio);
+                        }
+                        queued.truncate(mic_rate.max(0) as usize * TXA_TAIL_MAX_QUEUED_MS / 1000);
+                    }
+                    let queued_blocks = queued.len().div_ceil(TX_BUFFER_SIZE);
+                    queued.resize(queued_blocks * TX_BUFFER_SIZE, 0.0);
+                    let silence = [0.0f32; TX_BUFFER_SIZE];
+                    let (mut silent, mut quiet) = (0usize, 0usize);
+                    // Blocks WDSP had no output ready for (fexchange0 with
+                    // bfo 0 doesn't wait) don't count as quiet; this caps them.
+                    let mut tries = 0usize;
+                    for k in 0.. {
+                        let block: &[f32] = if k < queued_blocks {
+                            &queued[k * TX_BUFFER_SIZE..(k + 1) * TX_BUFFER_SIZE]
+                        } else {
+                            if silent >= TXA_TAIL_MAX_SILENT
+                                || (silent >= TXA_TAIL_MIN_SILENT && quiet >= 2)
+                                || tries >= TXA_TAIL_MAX_SILENT * 2
+                            {
+                                break;
+                            }
+                            &silence
+                        };
+                        let (iq, error) = processor.process(
+                            block,
+                            p.mode,
+                            p.mic_gain,
+                            p.width_hz,
+                            p.filter,
+                            p.tune,
+                            p.two_tone,
+                            p.eq,
+                            p.compressor_enabled,
+                            p.compressor_gain_db,
+                            p.cessb_enabled,
+                        );
+                        if k >= queued_blocks {
+                            tries += 1;
+                            if error == 0 {
+                                silent += 1;
+                                let peak = iq.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                                quiet = if peak < TXA_TAIL_QUIET_PEAK { quiet + 1 } else { 0 };
+                            }
+                        }
+                        if send {
+                            let mut out = tx_iq_out.lock().unwrap();
+                            for v in iq {
+                                if out.len() >= TX_IQ_BUFFER_CAPACITY {
+                                    out.pop_front();
+                                }
+                                out.push_back(v);
+                            }
+                        }
+                        // Time for WDSP's own worker thread to make the
+                        // next block's output.
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                tail_queued.store(true, Ordering::Relaxed);
+            }
             // Not transmitting -- drop any mic/TCI audio that
             // accumulated while idle so the next PTT doesn't start by
             // replaying a backlog of stale audio, and don't burn CPU
@@ -2233,6 +2347,10 @@ fn run(
             next_chunk = Instant::now();
             continue;
         }
+        if over.is_none() {
+            tail_queued.store(false, Ordering::Relaxed);
+            over = Some(Over::Nothing);
+        }
         // TX delay (see TX_RF_DELAY_MS): the radio is keyed (its MOX
         // bit, relays and PTT output, and a serial port's PTT out, all
         // follow `mox` at once), but sends silence until the delay has
@@ -2262,6 +2380,7 @@ fn run(
         }
         let cw_live_now = !cw_text_gen.is_active() && cw_live_gen.is_active(&cw_keyer.live);
         if cw_text_gen.is_active() || cw_live_now {
+            over = Some(Over::Nothing);
             // See CwTextGen's own doc comment -- bypasses source
             // selection and WDSP entirely; a plain shaped on-frequency
             // carrier, not something fexchange0's SSB-modulation chain
@@ -2517,6 +2636,13 @@ fn run(
         processor.set_ctcss(p.ctcss_hz);
         processor.set_fm_deviation(p.fm_deviation_hz);
         processor.set_tune_on_dial(p.tune_on_dial);
+        over = Some(if p.tune || p.two_tone {
+            Over::Carrier(p)
+        } else if matches!(p.mode, Mode::Cwl | Mode::Cwu) {
+            Over::Nothing
+        } else {
+            Over::Voice(p)
+        });
         let (iq, exch_error) =
             processor.process(
                 &chunk,
@@ -2710,6 +2836,8 @@ impl TxHandle {
         ps_corr_path: Option<PathBuf>,
         // See TxHandle::send_cw_text's doc comment.
         cw_keyer: Arc<CwKeyerAtomics>,
+        // radio.rs's TxEnd::tail_queued -- see run().
+        tail_queued: Arc<AtomicBool>,
     ) -> Self {
         let display = Arc::new(Mutex::new(TxDisplay::default()));
         let params = Arc::new(Mutex::new(TxParams::default()));
@@ -2751,7 +2879,7 @@ impl TxHandle {
                     tx_iq_out, tx_spectrum_iq, tx_audio_monitor, waveform_tap, mox, params, rx_params, display, channel,
                     protocol, mic_rate, duc_rate, puresignal_enabled, ps_rx_feedback_iq, ps_tx_feedback_iq,
                     ps_params, ps_status, ps_corr_path, cw_keyer, cw_text_elements, cw_text_active, cw_text_busy, stop,
-                    radio_monitor, heartbeat,
+                    radio_monitor, heartbeat, tail_queued,
                 )
             })
         };
@@ -3089,6 +3217,7 @@ mod tune_tone_tests {
             rate as i32,
             None,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
         // SpectrumAnalyzer::open does WDSP's one-time setup on its thread;
@@ -3151,6 +3280,7 @@ mod rf_delay_tests {
             Arc::new(Mutex::new(VecDeque::new())),
             None,
             Arc::new(crate::radio::CwKeyerAtomics::default()),
+            Arc::new(AtomicBool::new(false)),
         );
         handle.set_tune(true);
         thread::sleep(Duration::from_millis(500));
@@ -3177,6 +3307,7 @@ mod rf_delay_tests {
             48_000,
             None,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
         thread::sleep(Duration::from_secs(2));
@@ -3234,6 +3365,7 @@ mod ctcss_tests {
             48_000,
             None,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
         thread::sleep(Duration::from_secs(2));
@@ -3337,5 +3469,120 @@ mod watchdog_tests {
         }
         assert!(mox.load(Ordering::Relaxed), "MOX dropped after the TX thread recovered");
         stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    /// The real TX thread, USB with a 1 kHz tone from the local mic: when
+    /// MOX drops, the end of the over (the queued mic audio, then what the
+    /// TXA chain still holds) goes into tx_iq and tail_queued is set; and
+    /// the next over starts clean, not with the end of this one. Needs
+    /// WDSP, so on demand:
+    /// `cargo test --release tail_runs_out -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn tail_runs_out() {
+        // WDSP's one-time setup happens when the first analyzer opens.
+        let _analyzer = crate::spectrum::SpectrumHandle::start(
+            29,
+            Arc::new(Mutex::new(VecDeque::new())),
+            48_000,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        thread::sleep(Duration::from_secs(2));
+        let mic = Arc::new(Mutex::new(VecDeque::new()));
+        let tx_iq_out = Arc::new(Mutex::new(VecDeque::new()));
+        let mox = Arc::new(AtomicBool::new(false));
+        let tail_queued = Arc::new(AtomicBool::new(false));
+        let handle = TxHandle::start(
+            Arc::clone(&mic),
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(AtomicU8::new(TX_AUDIO_SOURCE_LOCAL_MIC)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&tx_iq_out),
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::clone(&mox),
+            25,
+            2,
+            48_000,
+            192_000,
+            false,
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(VecDeque::new())),
+            None,
+            Arc::new(crate::radio::CwKeyerAtomics::default()),
+            Arc::clone(&tail_queued),
+        );
+        handle.set_mode(Mode::Usb);
+        handle.set_width_hz(2_700.0);
+        handle.set_mic_gain(1.0);
+
+        // The mic, in real time: a tone while `talking`, else silence.
+        let talking = Arc::new(AtomicBool::new(true));
+        let feeding = Arc::new(AtomicBool::new(true));
+        let feeder = {
+            let (mic, talking, feeding) = (Arc::clone(&mic), Arc::clone(&talking), Arc::clone(&feeding));
+            thread::spawn(move || {
+                let mut n = 0u64;
+                while feeding.load(Ordering::Relaxed) {
+                    let on = talking.load(Ordering::Relaxed);
+                    let mut q = mic.lock().unwrap();
+                    for _ in 0..48 {
+                        let t = n as f32 / 48_000.0;
+                        q.push_back(if on { 0.5 * (2.0 * std::f32::consts::PI * 1_000.0 * t).sin() } else { 0.0 });
+                        n += 1;
+                    }
+                    drop(q);
+                    thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        let peak = |v: &[f32]| v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+
+        // Over 1: talking all the way to the release.
+        mox.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(600));
+        let during = peak(&tx_iq_out.lock().unwrap().iter().copied().collect::<Vec<_>>());
+        mox.store(false, Ordering::Relaxed);
+        let at_release = tx_iq_out.lock().unwrap().len();
+        talking.store(false, Ordering::Relaxed);
+        let start = Instant::now();
+        while !tail_queued.load(Ordering::Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(1), "tail_queued never set");
+            thread::sleep(Duration::from_millis(1));
+        }
+        println!("tail queued {:.0} ms after MOX dropped", start.elapsed().as_secs_f64() * 1000.0);
+        let out: Vec<f32> = tx_iq_out.lock().unwrap().iter().copied().collect();
+        let tail = &out[at_release..];
+        let tail_ms = tail.len() as f64 / 2.0 / 192.0;
+        let head = peak(&tail[..tail.len().min(2 * 192 * 10)]);
+        let last = peak(&tail[tail.len().saturating_sub(2 * 192 * 10)..]);
+        println!("during {during:.3}; tail {tail_ms:.0} ms: first 10 ms peak {head:.3}, last 10 ms peak {last:.4}");
+        assert!(during > 0.05, "no signal during the over");
+        assert!(tail_ms >= 30.0, "tail only {tail_ms:.0} ms");
+        assert!(head > 0.05, "the tail doesn't start with the end of the speech");
+        assert!(last < 0.01, "the tail doesn't end quiet");
+
+        // Over 2, silent: must not start with over 1's speech.
+        tx_iq_out.lock().unwrap().clear();
+        thread::sleep(Duration::from_millis(100));
+        mox.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(300));
+        mox.store(false, Ordering::Relaxed);
+        let out: Vec<f32> = tx_iq_out.lock().unwrap().iter().copied().collect();
+        let first = peak(&out[..out.len().min(2 * 192 * 100)]);
+        println!("next over, silent mic: first 100 ms peak {first:.4}");
+        assert!(first < 0.01, "the next over started with the end of the last one");
+
+        feeding.store(false, Ordering::Relaxed);
+        feeder.join().unwrap();
+        drop(handle);
     }
 }

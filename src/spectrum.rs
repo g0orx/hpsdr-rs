@@ -2121,6 +2121,8 @@ fn run(
     // Muted (not pushed to any of the four audio outputs above) while
     // MOX is active -- see SpectrumHandle::start's doc comment on why.
     mox: Arc<AtomicBool>,
+    // See SpectrumHandle::start.
+    radio_keyed: Arc<AtomicBool>,
     // Duplex: while MOX is active, only the TCI stream is muted -- see
     // SpectrumHandle::set_duplex.
     duplex: Arc<AtomicBool>,
@@ -2223,7 +2225,9 @@ fn run(
         // 2% of its span: the QO-100 LNB lock nudges the LO by a few Hz
         // all the time, and restarting on each of those kept it from
         // ever settling.
-        let mox_now = mox.load(Ordering::Relaxed);
+        // Transmitting: MOX, or the radio still sending the end of the
+        // over (radio.rs's TxEnd).
+        let mox_now = mox.load(Ordering::Relaxed) || radio_keyed.load(Ordering::Relaxed);
         let view = (params.zoom, params.pan.to_bits(), params.agc_auto);
         let span_hz = sample_rate as f64 / params.zoom.max(1) as f64;
         let moved = match nf_view {
@@ -2372,7 +2376,7 @@ fn run(
             // client to ask for it. Spectrum/waterfall display and
             // PureSignal's own feedback path are untouched -- this only
             // gates the post-demod AUDIO taps below.
-            let mox_active = mox.load(Ordering::Relaxed);
+            let mox_active = mox.load(Ordering::Relaxed) || radio_keyed.load(Ordering::Relaxed);
             // Duplex (main.rs's ConnectedState::duplex): the operator is
             // listening to their own downlink while transmitting, so MOX
             // only mutes TCI's stream -- the feedback case above.
@@ -2569,6 +2573,9 @@ impl SpectrumHandle {
         sample_rate: i32,
         rx_audio_to_radio: Option<Arc<Mutex<VecDeque<f32>>>>,
         mox: Arc<AtomicBool>,
+        // radio.rs's TxEnd::radio_keyed: the radio still sending the end
+        // of an over after `mox` drops. Muted the same as MOX.
+        radio_keyed: Arc<AtomicBool>,
         mute_local_for_tci: Arc<AtomicBool>,
     ) -> Self {
         let display = Arc::new(Mutex::new(SpectrumDisplay::default()));
@@ -2619,6 +2626,7 @@ impl SpectrumHandle {
                     recorder,
                     rx_audio_to_radio,
                     mox,
+                    radio_keyed,
                     duplex,
                     mute_local_for_tci,
                     stop,
