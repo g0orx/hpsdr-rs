@@ -2383,6 +2383,15 @@ fn run(
             let mute_local = mute_local_for_tci.load(Ordering::Relaxed);
             for (l, r) in audio {
                 if mute_all {
+                    // Silence on the TCI tap rather than nothing, so its
+                    // stream stays fed: REAL REPORT (ThetisLink): tci.rs
+                    // sends only whole messages, so the part-filled one
+                    // from before PTT (up to a message of band audio) went
+                    // out after the transmission, a click every time.
+                    if tci_out.len() >= AUDIO_BUFFER_CAPACITY {
+                        tci_out.pop_front();
+                    }
+                    tci_out.push_back((0.0, 0.0));
                     continue;
                 }
                 // See DcBlocker's own doc comment -- strips the raw
@@ -2430,12 +2439,11 @@ fn run(
                     out.push_back(if params.muted { (0.0, 0.0) } else { (l, r) });
                     recorder.write_frame(l, r);
                 }
-                if !mox_active {
-                    if tci_out.len() >= AUDIO_BUFFER_CAPACITY {
-                        tci_out.pop_front();
-                    }
-                    tci_out.push_back((l, r));
+                // Silence while transmitting (Duplex), as with mute_all.
+                if tci_out.len() >= AUDIO_BUFFER_CAPACITY {
+                    tci_out.pop_front();
                 }
+                tci_out.push_back(if mox_active { (0.0, 0.0) } else { (l, r) });
                 // Not while transmitting (Duplex aside): the radio then
                 // gets the TX monitor through this queue, or silence.
                 // REAL REPORT (G2, TX monitor): this went on adding the
