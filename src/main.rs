@@ -17583,7 +17583,18 @@ fn apply_tci_rx2_requests(rx: &mut ExtraReceiver, req: tci::Rx2Requests) -> bool
     let mut changed = false;
     if let Some(hz) = req.frequency_hz {
         let hz = clamp(hz);
-        rx.frequency_hz.store(hz, Ordering::Relaxed);
+        // As receiver 0's TCI path: with CTUN on, a frequency inside the
+        // span moves only the listen frequency, one outside it (a jump)
+        // recentres the LO there. REAL REPORT (ThetisLink, RX2): this
+        // always moved the LO, so with CTUN on every TCI step retuned
+        // the hardware and smeared the waterfall.
+        let lo = rx.frequency_hz.load(Ordering::Relaxed);
+        let sample_rate = rx.sample_rate_hz.load(Ordering::Relaxed);
+        let passband = spectrum::passband_for(rx.spectrum.mode(), rx.spectrum.width_hz());
+        let (effective, retune) = resolve_tune(rx.ctun, lo, sample_rate, passband, hz);
+        if retune.is_some() || effective != hz {
+            rx.frequency_hz.store(hz, Ordering::Relaxed);
+        }
         rx.ctun_frequency_hz = hz;
         changed = true;
     }
