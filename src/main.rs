@@ -2392,10 +2392,23 @@ fn start_controller(cfg: &controller::ControllerConfig) -> (Option<FrontPanel>, 
 /// TX audio monitor to the radio's own headphones too, when it and "Send
 /// RX audio to radio" are both on (TxHandle::set_radio_monitor).
 fn update_radio_monitor(connected: &ConnectedState) {
-    let Some(tx) = &connected.tx_handle else { return };
+    let Some(tx) = &connected.tx_handle else {
+        radio::set_radio_mic_monitor(None);
+        return;
+    };
     let on = connected.tx_monitor_on
         && connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed);
     tx.set_radio_monitor(on.then(|| Arc::clone(&connected.session.rx_audio_to_radio)));
+    // Straight from the radio's mic packets -- see radio::RadioMicMonitor.
+    // P2 only (the G2 among them); P1's mic comes at the IQ rate.
+    let from_radio_mic = on
+        && connected.device.protocol == 2
+        && connected.session.tx_audio_source.load(Ordering::Relaxed) == TX_AUDIO_SOURCE_RADIO_MIC;
+    radio::set_radio_mic_monitor(from_radio_mic.then(|| radio::RadioMicMonitor {
+        queue: Arc::clone(&connected.session.rx_audio_to_radio),
+        mox: Arc::clone(&connected.session.mox),
+        gain: connected.tx_monitor_volume,
+    }));
 }
 
 /// The G2 Ultra panel's LEDs, from the radio's state, once a frame (only

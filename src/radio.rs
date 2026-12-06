@@ -6361,6 +6361,10 @@ const AUDIO_PREBUFFER_SAMPLES: usize = 2_400;
 /// Speaker samples p2_rx_audio_loop keeps queued in a Saturn's FPGA
 /// (through XDMA): about half its 2048-sample FIFO, ~21 ms.
 const SATURN_SPEAKER_TARGET_SAMPLES: u32 = 1_024;
+/// The same while transmitting, ~8 ms: the queue then carries the TX
+/// monitor, where every millisecond of lag behind the voice is heard
+/// (REAL REPORT, G2), and a rare pop matters less than in received audio.
+const SATURN_SPEAKER_TARGET_MOX_SAMPLES: u32 = 384;
 
 /// Waits until p2_rx_audio_loop's next packet is due.
 ///
@@ -6374,9 +6378,10 @@ const SATURN_SPEAKER_TARGET_SAMPLES: u32 = 1_024;
 /// dry. Kept half full instead, it rides out ~20 ms of delay; and as the
 /// codec and the DDCs run from the same FPGA clock, the receiver's audio
 /// arrives at exactly the rate the codec plays it, so this never drifts.
-fn pace_audio(socket: &P2Socket, next_send: &mut Instant, interval: Duration, stop: &AtomicBool) {
+fn pace_audio(socket: &P2Socket, next_send: &mut Instant, interval: Duration, stop: &AtomicBool, mox: bool) {
     if socket.speaker_queued_samples().is_some() {
-        while socket.speaker_queued_samples().is_some_and(|q| q >= SATURN_SPEAKER_TARGET_SAMPLES)
+        let target = if mox { SATURN_SPEAKER_TARGET_MOX_SAMPLES } else { SATURN_SPEAKER_TARGET_SAMPLES };
+        while socket.speaker_queued_samples().is_some_and(|q| q >= target)
             && !stop.load(Ordering::Relaxed)
         {
             thread::sleep(Duration::from_millis(1));
@@ -6487,7 +6492,7 @@ fn p2_rx_audio_loop(
                 return;
             }
             seq = seq.wrapping_add(1);
-            pace_audio(&socket, &mut next_send, interval, &stop);
+            pace_audio(&socket, &mut next_send, interval, &stop, mox_on);
             // No cushion is built while sending silence -- a real RX
             // resume afterward (mox clearing) starts its own fresh
             // warm-up rather than trusting anything from before.
@@ -6521,7 +6526,7 @@ fn p2_rx_audio_loop(
                     return;
                 }
                 seq = seq.wrapping_add(1);
-                pace_audio(&socket, &mut next_send, interval, &stop);
+                pace_audio(&socket, &mut next_send, interval, &stop, mox_on);
                 continue;
             }
         }
@@ -6533,7 +6538,7 @@ fn p2_rx_audio_loop(
         }
         seq = seq.wrapping_add(1);
 
-        pace_audio(&socket, &mut next_send, interval, &stop);
+        pace_audio(&socket, &mut next_send, interval, &stop, mox_on);
     }
 }
 
@@ -9338,15 +9343,56 @@ fn p2_parse_ps_feedback_packet(
 /// this project's own 4+64*2=132-byte expectation).
 const P2_MIC_SAMPLES_PER_FRAME: usize = 64;
 
+/// The TX monitor fed from the radio's own mic as each P2 mic packet
+/// arrives (64 samples, 1.3 ms), as piHPSDR does per mic sample -- not a
+/// whole TX block later, from tx.rs. REAL REPORT (G2, Radio Mic): the
+/// monitor in the radio's headphones lagged the voice enough to be
+/// distracting. main.rs's update_radio_monitor sets it each frame: Some
+/// only with Monitor TX Audio, Send RX audio to radio and the Radio Mic
+/// source all on.
+pub struct RadioMicMonitor {
+    /// RadioSession::rx_audio_to_radio.
+    pub queue: Arc<Mutex<VecDeque<f32>>>,
+    /// RadioSession::mox: monitored only while transmitting.
+    pub mox: Arc<AtomicBool>,
+    /// Monitor TX Audio's volume, linear.
+    pub gain: f32,
+}
+
+static RADIO_MIC_MONITOR: Mutex<Option<RadioMicMonitor>> = Mutex::new(None);
+
+/// See RadioMicMonitor.
+pub fn set_radio_mic_monitor(monitor: Option<RadioMicMonitor>) {
+    *RADIO_MIC_MONITOR.lock().unwrap() = monitor;
+}
+
+/// Whether the monitor comes from the radio's mic packets (RadioMicMonitor)
+/// -- tx.rs then leaves it alone.
+pub fn radio_mic_monitor_active() -> bool {
+    RADIO_MIC_MONITOR.lock().unwrap().is_some()
+}
+
 fn p2_parse_mic_packet(packet: &[u8], radio_mic_audio: &Arc<Mutex<VecDeque<f32>>>) {
     if packet.len() < 4 + P2_MIC_SAMPLES_PER_FRAME * 2 {
         return;
     }
+    let mut samples = [0.0f32; P2_MIC_SAMPLES_PER_FRAME];
     let mut b = 4;
-    for _ in 0..P2_MIC_SAMPLES_PER_FRAME {
+    for s in samples.iter_mut() {
         let sample = i16::from_be_bytes([packet[b], packet[b + 1]]);
         b += 2;
-        push_audio_sample(radio_mic_audio, sample as f32 / 32767.0, RADIO_MIC_AUDIO_CAPACITY);
+        *s = sample as f32 / 32767.0;
+        push_audio_sample(radio_mic_audio, *s, RADIO_MIC_AUDIO_CAPACITY);
+    }
+    let monitor = RADIO_MIC_MONITOR.lock().unwrap();
+    if let Some(m) = monitor.as_ref().filter(|m| m.mox.load(Ordering::Relaxed)) {
+        let mut q = m.queue.lock().unwrap();
+        for s in samples {
+            if q.len() >= RX_AUDIO_TO_RADIO_CAPACITY {
+                q.pop_front();
+            }
+            q.push_back(s * m.gain);
+        }
     }
 }
 

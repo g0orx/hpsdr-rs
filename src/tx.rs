@@ -2409,7 +2409,11 @@ fn run(
                     if !monitor_mox {
                         q.clear();
                     }
-                    for &sample in chunk.iter() {
+                    // The radio's mic packets feed it themselves, sooner
+                    // (radio::RadioMicMonitor).
+                    let from_radio_mic = selected_source == TX_AUDIO_SOURCE_RADIO_MIC
+                        && crate::radio::radio_mic_monitor_active();
+                    for &sample in chunk.iter().filter(|_| !from_radio_mic) {
                         if q.len() >= RADIO_MONITOR_CAPACITY {
                             q.pop_front();
                         }
