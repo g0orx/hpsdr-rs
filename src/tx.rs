@@ -72,7 +72,7 @@ use std::collections::VecDeque;
 use std::ffi::CString;
 use std::os::raw::c_int;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -119,6 +119,14 @@ const TX_FFT_SIZE: i32 = 2048;
 // here becomes added key-down latency, not something that
 // self-corrects.
 const TX_IQ_BUFFER_CAPACITY: usize = 100_000;
+
+/// How long the TX thread may go without a pass of its loop, while
+/// transmitting, before the watchdog in TxHandle::start drops MOX. The
+/// loop passes every ~11 ms (one chunk) whenever MOX is on, in every
+/// mode, so this is only ever reached by a stuck thread. REAL REPORT
+/// (G2, g2-test-7): a deadlock stopped the TX thread mid-over, and the
+/// radio stayed keyed, sending silence, until the program was killed.
+const TX_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Same convention as spectrum.rs's own (private) IQ_NORM -- 2^23,
 /// scaling a 24-bit signed sample to [-1.0, 1.0].
@@ -1953,6 +1961,42 @@ impl CwLiveGen {
 /// radio's own internal CW keyer makes its RF itself.
 pub static TX_RF_DELAY_MS: AtomicU32 = AtomicU32::new(0);
 
+/// The TX watchdog (see TX_WATCHDOG_TIMEOUT): drops `mox` once the TX
+/// thread's `heartbeat` has stood still for `timeout` while transmitting.
+/// Its own thread, as the UI may be stuck too. It keeps MOX off for as
+/// long as the TX thread stays stuck, so a CAT/TCI client or anything
+/// else asking for MOX meanwhile can't key the radio either.
+fn spawn_tx_watchdog(heartbeat: Arc<AtomicU64>, mox: Arc<AtomicBool>, stop: Arc<AtomicBool>, timeout: Duration) {
+    thread::spawn(move || {
+        let mut last_beat = heartbeat.load(Ordering::Relaxed);
+        let mut last_change = Instant::now();
+        let mut tripped = false;
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep((timeout / 8).min(Duration::from_millis(250)));
+            let beat = heartbeat.load(Ordering::Relaxed);
+            if beat != last_beat || (!mox.load(Ordering::Relaxed) && !tripped) {
+                if tripped && beat != last_beat {
+                    eprintln!("tx: watchdog: the TX thread is running again");
+                }
+                last_beat = beat;
+                last_change = Instant::now();
+                tripped = false;
+                continue;
+            }
+            if last_change.elapsed() >= timeout && mox.load(Ordering::Relaxed) {
+                mox.store(false, Ordering::Relaxed);
+                if !tripped {
+                    eprintln!(
+                        "tx: watchdog: the TX thread has been stuck for {:.1} s -- MOX dropped",
+                        last_change.elapsed().as_secs_f32()
+                    );
+                }
+                tripped = true;
+            }
+        }
+    });
+}
+
 fn run(
     mic_buffer: Arc<Mutex<VecDeque<f32>>>,
     tci_tx_audio: Arc<Mutex<VecDeque<f32>>>,
@@ -2015,6 +2059,8 @@ fn run(
     stop: Arc<AtomicBool>,
     // See TxHandle::set_radio_monitor.
     radio_monitor: Arc<Mutex<Option<Arc<Mutex<VecDeque<f32>>>>>>,
+    // Bumped every pass of the loop below -- see TX_WATCHDOG_TIMEOUT.
+    heartbeat: Arc<AtomicU64>,
 ) {
     let mut processor = TxProcessor::open(channel, protocol, mic_rate, duc_rate, ps_corr_path);
     let mut cw_text_gen = CwTextGen::new(Arc::clone(&cw_text_elements), Arc::clone(&cw_text_active), Arc::clone(&cw_text_busy));
@@ -2111,6 +2157,7 @@ fn run(
     const PS_ENABLE_SETTLE: Duration = Duration::from_millis(100);
 
     while !stop.load(Ordering::Relaxed) {
+        heartbeat.fetch_add(1, Ordering::Relaxed);
         if !mox.load(Ordering::Relaxed) {
             // Not transmitting -- drop any mic/TCI audio that
             // accumulated while idle so the next PTT doesn't start by
@@ -2649,8 +2696,13 @@ impl TxHandle {
         let cw_text_active = Arc::new(AtomicBool::new(false));
         let cw_text_busy = Arc::new(AtomicBool::new(false));
         let radio_monitor = Arc::new(Mutex::new(None));
+        let heartbeat = Arc::new(AtomicU64::new(0));
+
+        // See spawn_tx_watchdog.
+        spawn_tx_watchdog(Arc::clone(&heartbeat), Arc::clone(&mox), Arc::clone(&stop), TX_WATCHDOG_TIMEOUT);
 
         let thread = {
+            let heartbeat = Arc::clone(&heartbeat);
             let radio_monitor = Arc::clone(&radio_monitor);
             let display = Arc::clone(&display);
             let params = Arc::clone(&params);
@@ -2669,7 +2721,7 @@ impl TxHandle {
                     tx_iq_out, tx_spectrum_iq, tx_audio_monitor, waveform_tap, mox, params, display, channel,
                     protocol, mic_rate, duc_rate, puresignal_enabled, ps_rx_feedback_iq, ps_tx_feedback_iq,
                     ps_params, ps_status, ps_corr_path, cw_keyer, cw_text_elements, cw_text_active, cw_text_busy, stop,
-                    radio_monitor,
+                    radio_monitor, heartbeat,
                 )
             })
         };
@@ -3180,5 +3232,50 @@ mod ctcss_tests {
                 peak
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use super::*;
+
+    /// A stuck TX thread (heartbeat standing still) has MOX dropped, and
+    /// kept dropped; a running one (heartbeat moving) is left alone.
+    #[test]
+    fn watchdog_drops_mox_only_when_stuck() {
+        let timeout = Duration::from_millis(200);
+        let heartbeat = Arc::new(AtomicU64::new(0));
+        let mox = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        spawn_tx_watchdog(Arc::clone(&heartbeat), Arc::clone(&mox), Arc::clone(&stop), timeout);
+
+        // Running: beats every 10 ms for well past the timeout.
+        for _ in 0..60 {
+            heartbeat.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(mox.load(Ordering::Relaxed), "MOX dropped while the TX thread was running");
+
+        // Stuck: no beats.
+        thread::sleep(timeout * 2);
+        assert!(!mox.load(Ordering::Relaxed), "MOX not dropped for a stuck TX thread");
+
+        // Still stuck: asking for MOX again is undone.
+        mox.store(true, Ordering::Relaxed);
+        thread::sleep(timeout);
+        assert!(!mox.load(Ordering::Relaxed), "MOX re-keyed while the TX thread was still stuck");
+
+        // Running again: MOX may be keyed and stays keyed.
+        for _ in 0..10 {
+            heartbeat.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(10));
+        }
+        mox.store(true, Ordering::Relaxed);
+        for _ in 0..60 {
+            heartbeat.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(mox.load(Ordering::Relaxed), "MOX dropped after the TX thread recovered");
+        stop.store(true, Ordering::Relaxed);
     }
 }
