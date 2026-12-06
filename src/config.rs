@@ -338,6 +338,9 @@ pub struct Config {
     /// your normal operating power rather than being a fixed ceiling.
     /// Missing falls back to a conservative 20%.
     pub tune_power_percent: Option<u32>,
+    /// Tune on the TX dial frequency instead of the middle of the TX
+    /// filter -- see tx::TxParams::tune_on_dial. Missing = false.
+    pub tune_on_dial: Option<bool>,
     /// SWR threshold (e.g. 3.0 = 3:1) above which the TX power meter's
     /// needle/readout turn red -- see main.rs's draw_power_meter. Missing
     /// falls back to 3.0.

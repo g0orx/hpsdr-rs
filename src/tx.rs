@@ -422,6 +422,10 @@ pub struct TxParams {
     /// exactly why every reference PS implementation calibrates with a
     /// two-tone generator, never a steady carrier.
     pub two_tone: bool,
+    /// Tune on the TX dial frequency (a 0 Hz tone, the carrier itself)
+    /// instead of the middle of the TX filter -- Settings -> TX, "Tune on
+    /// dial frequency". See TxProcessor::process()'s tune_hz.
+    pub tune_on_dial: bool,
     /// CTCSS tone added in FM, Hz; 0 = none (main.rs sends 0 outside FM).
     pub ctcss_hz: f32,
     /// FM peak deviation, Hz (Settings -> TX): 5000 wide, 2500 narrow.
@@ -468,6 +472,7 @@ impl Default for TxParams {
             width_hz: crate::spectrum::default_width_hz(Mode::Usb),
             tune: false,
             two_tone: false,
+            tune_on_dial: false,
             eq: EqualizerParams::default(),
             compressor_enabled: false,
             compressor_gain_db: 3.0,
@@ -501,6 +506,8 @@ struct TxProcessor {
     last_passband: Option<(f64, f64)>,
     /// The Tune tone's frequency as last set -- see process().
     last_tune_hz: Option<f64>,
+    /// See TxParams::tune_on_dial.
+    tune_on_dial: bool,
     last_eq: Option<EqualizerParams>,
     /// (compressor_enabled, compressor_gain_db, cessb_enabled) as last
     /// applied -- bundled as one tuple (not three separate last_*
@@ -911,6 +918,7 @@ impl TxProcessor {
             // last_tune_hz, None for the same reason.
             last_passband: None,
             last_tune_hz: None,
+            tune_on_dial: false,
             last_eq: None,
             last_compressor: None,
             last_post_gen: None,
@@ -942,6 +950,11 @@ impl TxProcessor {
             ps_resend_enabled_countdown: 0,
             ps_corr_path,
         }
+    }
+
+    /// See TxParams::tune_on_dial.
+    fn set_tune_on_dial(&mut self, on: bool) {
+        self.tune_on_dial = on;
     }
 
     /// mic_samples: TX_BUFFER_SIZE mono samples. Returns interleaved
@@ -1016,7 +1029,10 @@ impl TxProcessor {
         // REAL REPORT (2026-11-05): in CWU/CWL with Duplex, Tune never
         // showed in the TX inset, which is zoomed to the CW carrier.
         // PostGen runs after the TX bandpass, so 0 Hz isn't filtered out.
+        // With TxParams::tune_on_dial it's 0 Hz in every mode: a carrier
+        // on the TX dial frequency (in CW, the same carrier as before).
         let tune_hz = match mode {
+            _ if self.tune_on_dial => 0.0,
             Mode::Cwu | Mode::Cwl => 0.0,
             _ => (passband.0 + passband.1) / 2.0,
         };
@@ -2491,6 +2507,7 @@ fn run(
         let p = *params.lock().unwrap();
         processor.set_ctcss(p.ctcss_hz);
         processor.set_fm_deviation(p.fm_deviation_hz);
+        processor.set_tune_on_dial(p.tune_on_dial);
         let (iq, exch_error) =
             processor.process(
                 &chunk,
@@ -2878,6 +2895,11 @@ impl TxHandle {
         self.params.lock().unwrap().fm_deviation_hz = hz;
     }
 
+    /// See TxParams::tune_on_dial.
+    pub fn set_tune_on_dial(&self, on: bool) {
+        self.params.lock().unwrap().tune_on_dial = on;
+    }
+
     pub fn set_ctcss_hz(&self, hz: f32) {
         self.params.lock().unwrap().ctcss_hz = hz;
     }
@@ -3006,11 +3028,19 @@ mod tune_tone_tests {
     #[test]
     #[ignore]
     fn tune_tone_is_on_the_carrier_in_cw() {
-        tune_tone_check_in(24, 25, 1, 48_000.0, Mode::Cwu, 250.0, Some(0.0));
+        tune_tone_check_in(24, 25, 1, 48_000.0, Mode::Cwu, 250.0, Some(0.0), false);
+    }
+
+    /// "Tune on dial frequency" (TxParams::tune_on_dial): in USB the tone
+    /// is on the carrier, 0 Hz, not mid-filter.
+    #[test]
+    #[ignore]
+    fn tune_tone_is_on_the_dial_when_asked() {
+        tune_tone_check_in(26, 27, 1, 48_000.0, Mode::Usb, 2700.0, Some(0.0), true);
     }
 
     fn tune_tone_check(txa_channel: i32, analyzer_channel: i32, protocol: u8, rate: f64) {
-        tune_tone_check_in(txa_channel, analyzer_channel, protocol, rate, Mode::Usb, 2700.0, None);
+        tune_tone_check_in(txa_channel, analyzer_channel, protocol, rate, Mode::Usb, 2700.0, None, false);
     }
 
     /// `tone_hz` from the TX carrier, or None for the passband's midpoint.
@@ -3022,6 +3052,7 @@ mod tune_tone_tests {
         mode: Mode,
         width_hz: f64,
         tone_hz: Option<f64>,
+        on_dial: bool,
     ) {
         let iq_buf = Arc::new(Mutex::new(VecDeque::new()));
         let analyzer = SpectrumHandle::start(
@@ -3036,6 +3067,7 @@ mod tune_tone_tests {
         // the TXA channel must not open before it.
         std::thread::sleep(Duration::from_secs(2));
         let mut processor = TxProcessor::open(txa_channel, protocol, 48_000, rate as i32, None);
+        processor.set_tune_on_dial(on_dial);
         let passband = crate::spectrum::passband_for(mode, width_hz);
         let filter = crate::tx_inset_filter(mode, passband);
         let (zoom, pan, shown) = crate::tx_inset_zoom_pan(crate::tx_inset_window(filter), rate);
