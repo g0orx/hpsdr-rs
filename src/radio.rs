@@ -9384,14 +9384,22 @@ fn p2_parse_mic_packet(packet: &[u8], radio_mic_audio: &Arc<Mutex<VecDeque<f32>>
         *s = sample as f32 / 32767.0;
         push_audio_sample(radio_mic_audio, *s, RADIO_MIC_AUDIO_CAPACITY);
     }
-    let monitor = RADIO_MIC_MONITOR.lock().unwrap();
-    if let Some(m) = monitor.as_ref().filter(|m| m.mox.load(Ordering::Relaxed)) {
-        let mut q = m.queue.lock().unwrap();
+    // RADIO_MIC_MONITOR is let go before the queue is locked, so no
+    // thread ever holds both (tx.rs asks radio_mic_monitor_active, and the
+    // UI sets it every frame).
+    let target = RADIO_MIC_MONITOR
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|m| m.mox.load(Ordering::Relaxed))
+        .map(|m| (Arc::clone(&m.queue), m.gain));
+    if let Some((queue, gain)) = target {
+        let mut q = queue.lock().unwrap();
         for s in samples {
             if q.len() >= RX_AUDIO_TO_RADIO_CAPACITY {
                 q.pop_front();
             }
-            q.push_back(s * m.gain);
+            q.push_back(s * gain);
         }
     }
 }

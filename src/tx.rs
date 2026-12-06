@@ -2402,6 +2402,14 @@ fn run(
             // See TxHandle::set_radio_monitor.
             let mox_now = mox.load(Ordering::Relaxed);
             if mox_now {
+                // The radio's mic packets feed it themselves, sooner
+                // (radio::RadioMicMonitor). Asked BEFORE the queue is
+                // locked: p2_parse_mic_packet locks RADIO_MIC_MONITOR and
+                // then the queue, so asking with the queue held deadlocked
+                // the TX thread, the mic thread and the UI (REAL REPORT,
+                // G2 g2-test-7: frozen mid-over, TX IQ all underruns).
+                let from_radio_mic = selected_source == TX_AUDIO_SOURCE_RADIO_MIC
+                    && crate::radio::radio_mic_monitor_active();
                 if let Some(queue) = radio_monitor.lock().unwrap().as_ref() {
                     let mut q = queue.lock().unwrap();
                     // Received audio still queued from before the over
@@ -2409,10 +2417,6 @@ fn run(
                     if !monitor_mox {
                         q.clear();
                     }
-                    // The radio's mic packets feed it themselves, sooner
-                    // (radio::RadioMicMonitor).
-                    let from_radio_mic = selected_source == TX_AUDIO_SOURCE_RADIO_MIC
-                        && crate::radio::radio_mic_monitor_active();
                     for &sample in chunk.iter().filter(|_| !from_radio_mic) {
                         if q.len() >= RADIO_MONITOR_CAPACITY {
                             q.pop_front();
