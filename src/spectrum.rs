@@ -2121,6 +2121,8 @@ fn run(
     // Muted (not pushed to any of the four audio outputs above) while
     // MOX is active -- see SpectrumHandle::start's doc comment on why.
     mox: Arc<AtomicBool>,
+    // See SpectrumHandle::start.
+    radio_keyed: Arc<AtomicBool>,
     // Duplex: while MOX is active, only the TCI stream is muted -- see
     // SpectrumHandle::set_duplex.
     duplex: Arc<AtomicBool>,
@@ -2162,6 +2164,8 @@ fn run(
     let mut nf_view: Option<(f64, (i32, u32, bool))> = None;
     // IQ samples still to be silenced after TX -- see where it's set.
     let mut rx_silence_left: usize = 0;
+    // radio.rs's tx_end_trace: muted last chunk, and samples still to trace.
+    let (mut was_muting, mut trace_left) = (false, 0usize);
 
     while !stop.load(Ordering::Relaxed) {
         chunk.clear();
@@ -2223,7 +2227,9 @@ fn run(
         // 2% of its span: the QO-100 LNB lock nudges the LO by a few Hz
         // all the time, and restarting on each of those kept it from
         // ever settling.
-        let mox_now = mox.load(Ordering::Relaxed);
+        // Transmitting: MOX, or the radio still sending the end of the
+        // over (radio.rs's TxEnd).
+        let mox_now = mox.load(Ordering::Relaxed) || radio_keyed.load(Ordering::Relaxed);
         let view = (params.zoom, params.pan.to_bits(), params.agc_auto);
         let span_hz = sample_rate as f64 / params.zoom.max(1) as f64;
         let moved = match nf_view {
@@ -2302,6 +2308,21 @@ fn run(
         // 31 ms of RX IQ after TX on the HL2, Hermes and Red Pitaya for
         // the same reason, but not in CW, where break-in wants the
         // fastest turnaround.
+        let muting = mox_now && !duplex.load(Ordering::Relaxed);
+        if was_muting && !muting {
+            let backlog = iq_buffer.lock().unwrap().len();
+            crate::radio::tx_end_trace(|| {
+                format!(
+                    "rx: unmuted, {backlog} IQ samples ({:.1} ms) queued behind this chunk, rate {sample_rate}",
+                    backlog as f64 * 1000.0 / sample_rate.max(1) as f64
+                )
+            });
+            trace_left = sample_rate.max(0) as usize / 2;
+        }
+        was_muting = muting;
+        let raw_peak = chunk.iter().map(|s| s.i.unsigned_abs().max(s.q.unsigned_abs())).max().unwrap_or(0) as f64
+            / IQ_NORM as f64;
+        let silence_before = rx_silence_left;
         if mox_now && !duplex.load(Ordering::Relaxed) {
             rx_silence_left = if matches!(params.mode, Mode::Cwl | Mode::Cwu) {
                 0
@@ -2317,6 +2338,17 @@ fn run(
 
         let passband = passband_for(params.mode, params.width_hz);
         let audio = analyzer.demod(&chunk, params, passband);
+        if trace_left > 0 {
+            let silenced = silence_before.min(chunk.len());
+            let audio_peak = audio.iter().fold(0.0f32, |m, (l, r)| m.max(l.abs()).max(r.abs()));
+            crate::radio::tx_end_trace(|| {
+                format!(
+                    "rx: chunk raw IQ peak {raw_peak:.4}, {silenced}/{} silenced, audio peak {audio_peak:.3}",
+                    chunk.len()
+                )
+            });
+            trace_left = trace_left.saturating_sub(chunk.len());
+        }
         // See DemodParams::meter_calibration_db's own doc comment.
         let meter_db = analyzer.meter_db() + params.meter_calibration_db + charly25_offset_db;
         display.lock().unwrap().meter_db = meter_db;
@@ -2372,7 +2404,7 @@ fn run(
             // client to ask for it. Spectrum/waterfall display and
             // PureSignal's own feedback path are untouched -- this only
             // gates the post-demod AUDIO taps below.
-            let mox_active = mox.load(Ordering::Relaxed);
+            let mox_active = mox.load(Ordering::Relaxed) || radio_keyed.load(Ordering::Relaxed);
             // Duplex (main.rs's ConnectedState::duplex): the operator is
             // listening to their own downlink while transmitting, so MOX
             // only mutes TCI's stream -- the feedback case above.
@@ -2383,6 +2415,15 @@ fn run(
             let mute_local = mute_local_for_tci.load(Ordering::Relaxed);
             for (l, r) in audio {
                 if mute_all {
+                    // Silence on the TCI tap rather than nothing, so its
+                    // stream stays fed: REAL REPORT (ThetisLink): tci.rs
+                    // sends only whole messages, so the part-filled one
+                    // from before PTT (up to a message of band audio) went
+                    // out after the transmission, a click every time.
+                    if tci_out.len() >= AUDIO_BUFFER_CAPACITY {
+                        tci_out.pop_front();
+                    }
+                    tci_out.push_back((0.0, 0.0));
                     continue;
                 }
                 // See DcBlocker's own doc comment -- strips the raw
@@ -2430,12 +2471,11 @@ fn run(
                     out.push_back(if params.muted { (0.0, 0.0) } else { (l, r) });
                     recorder.write_frame(l, r);
                 }
-                if !mox_active {
-                    if tci_out.len() >= AUDIO_BUFFER_CAPACITY {
-                        tci_out.pop_front();
-                    }
-                    tci_out.push_back((l, r));
+                // Silence while transmitting (Duplex), as with mute_all.
+                if tci_out.len() >= AUDIO_BUFFER_CAPACITY {
+                    tci_out.pop_front();
                 }
+                tci_out.push_back(if mox_active { (0.0, 0.0) } else { (l, r) });
                 // Not while transmitting (Duplex aside): the radio then
                 // gets the TX monitor through this queue, or silence.
                 // REAL REPORT (G2, TX monitor): this went on adding the
@@ -2561,6 +2601,9 @@ impl SpectrumHandle {
         sample_rate: i32,
         rx_audio_to_radio: Option<Arc<Mutex<VecDeque<f32>>>>,
         mox: Arc<AtomicBool>,
+        // radio.rs's TxEnd::radio_keyed: the radio still sending the end
+        // of an over after `mox` drops. Muted the same as MOX.
+        radio_keyed: Arc<AtomicBool>,
         mute_local_for_tci: Arc<AtomicBool>,
     ) -> Self {
         let display = Arc::new(Mutex::new(SpectrumDisplay::default()));
@@ -2611,6 +2654,7 @@ impl SpectrumHandle {
                     recorder,
                     rx_audio_to_radio,
                     mox,
+                    radio_keyed,
                     duplex,
                     mute_local_for_tci,
                     stop,

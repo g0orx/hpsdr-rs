@@ -1288,6 +1288,7 @@ fn handle_client(
     // (Worked out at each send, from the client's own block size --
     // audio_samples.)
     let mut next_audio_send = Instant::now();
+    let mut audio_trim = BacklogTrim::new();
     // BUG FIX: a bad (garbage-value) pair used to be dropped outright
     // (`continue`, pushing nothing), which shortens tci_tx_audio's
     // effective timeline by one sample every time it fires -- confirmed
@@ -1347,6 +1348,7 @@ fn handle_client(
     // for, unlike receiver 0's (see audio_streaming).
     let mut audio2_streaming = false;
     let mut next_audio2_send = Instant::now();
+    let mut audio2_trim = BacklogTrim::new();
     // Receiver 1's IQ (iq_start:1), off until asked for, as receiver 0's.
     let mut iq2_streaming = false;
     // BUG FIX (round 2 -- replaced fixed-interval pacing entirely):
@@ -1736,14 +1738,21 @@ fn handle_client(
             // the jitter problem rather than fix it.
             let now = Instant::now();
             if now >= next_audio_send {
-                let stereo: Option<Vec<(f32, f32)>> = {
+                let (stereo, trimmed): (Option<Vec<(f32, f32)>>, usize) = {
                     let mut q = sink.audio.lock().unwrap();
                     if q.len() >= audio_samples {
-                        Some(q.drain(..audio_samples).collect())
+                        let stereo = q.drain(..audio_samples).collect();
+                        (Some(stereo), audio_trim.after_send(&mut q, now))
                     } else {
-                        None
+                        (None, 0)
                     }
                 };
+                if trimmed > 0 {
+                    logging.log(&format!(
+                        "RX audio: dropped {:.0} ms of standing delay",
+                        trimmed as f64 * 1000.0 / TCI_AUDIO_SAMPLE_RATE as f64
+                    ));
+                }
                 if let Some(stereo) = stereo {
                     next_audio_send +=
                         Duration::from_secs_f64(audio_samples as f64 / TCI_AUDIO_SAMPLE_RATE as f64);
@@ -1800,10 +1809,21 @@ fn handle_client(
         // Receiver 1's audio (audio_start:1), as receiver 0's: blocks of
         // the client's own size, paced, the receiver in the header.
         if audio2_streaming && Instant::now() >= next_audio2_send {
-            let stereo: Option<Vec<(f32, f32)>> = {
+            let (stereo, trimmed): (Option<Vec<(f32, f32)>>, usize) = {
                 let mut q = sink.audio2.lock().unwrap();
-                (q.len() >= audio_samples).then(|| q.drain(..audio_samples).collect())
+                if q.len() >= audio_samples {
+                    let stereo = q.drain(..audio_samples).collect();
+                    (Some(stereo), audio2_trim.after_send(&mut q, Instant::now()))
+                } else {
+                    (None, 0)
+                }
             };
+            if trimmed > 0 {
+                logging.log(&format!(
+                    "receiver 1 audio: dropped {:.0} ms of standing delay",
+                    trimmed as f64 * 1000.0 / TCI_AUDIO_SAMPLE_RATE as f64
+                ));
+            }
             if let Some(stereo) = stereo {
                 next_audio2_send += Duration::from_secs_f64(audio_samples as f64 / TCI_AUDIO_SAMPLE_RATE as f64);
                 next_audio2_send = next_audio2_send.max(Instant::now());
@@ -3174,6 +3194,56 @@ const PENDING_BAD_LIMIT: usize = 2_048;
 /// four rates (8k/12k/24k/48k) the protocol defines for audio.
 const TCI_AUDIO_SAMPLE_RATE: u32 = 48_000;
 
+/// How long BacklogTrim watches the queue before deciding.
+const TCI_AUDIO_TRIM_WINDOW: Duration = Duration::from_secs(2);
+/// A lowest level above this, for a whole window, is standing delay.
+/// Measured on a Raspberry Pi 5 in normal running: 2 to 40 ms.
+const TCI_AUDIO_TRIM_ABOVE_MS: usize = 100;
+/// What a trim leaves in the queue.
+const TCI_AUDIO_TRIM_KEEP_MS: usize = 40;
+
+/// Keeps RX audio waiting for a TCI client from turning into lasting
+/// delay. The sender is paced at exactly 48 kHz and never bursts (see
+/// handle_client), so audio that piles up while the stream is
+/// interrupted stays queued for good. REAL REPORT (ThetisLink on a Pi 5,
+/// the fewest pairs waiting between sends, per 10 s): 5 to 40 ms after a
+/// fresh start; about 290 ms, stable for minutes, after a DDC rate
+/// change; about 256 ms when the client connected before the radio ran;
+/// up to 1000 ms after the Pi was heavily loaded. Only a later shortage
+/// or a restart took it away. Sending faster would only move the delay
+/// into the client's buffer, so the excess is dropped once, from the
+/// old end, when the lowest level over a whole window says it is
+/// standing.
+struct BacklogTrim {
+    floor: usize,
+    since: Option<Instant>,
+}
+
+impl BacklogTrim {
+    fn new() -> Self {
+        Self { floor: usize::MAX, since: None }
+    }
+
+    /// After each send, with the queue as it stands. Returns the pairs
+    /// dropped.
+    fn after_send<T>(&mut self, q: &mut VecDeque<T>, now: Instant) -> usize {
+        let since = *self.since.get_or_insert(now);
+        self.floor = self.floor.min(q.len());
+        if now.duration_since(since) < TCI_AUDIO_TRIM_WINDOW {
+            return 0;
+        }
+        let floor = std::mem::replace(&mut self.floor, usize::MAX);
+        self.since = Some(now);
+        let rate = TCI_AUDIO_SAMPLE_RATE as usize;
+        if floor <= rate * TCI_AUDIO_TRIM_ABOVE_MS / 1000 {
+            return 0;
+        }
+        let excess = floor - rate * TCI_AUDIO_TRIM_KEEP_MS / 1000;
+        q.drain(..excess);
+        excess
+    }
+}
+
 /// TCI's binary streaming message types -- numeric values confirmed
 /// against BOTH github.com/ftl/tci and rustyHPSDR's own TCIStreamType
 /// enum (rustyHPSDR's is the stronger reference here: it's confirmed
@@ -3811,6 +3881,49 @@ fn agc_to_tci(agc: Agc) -> &'static str {
 /// gain.
 fn gain_to_tci_db(gain: f32) -> f32 {
     if gain <= 0.0001 { -100.0 } else { 20.0 * gain.log10() }
+}
+
+#[cfg(test)]
+mod backlog_trim_tests {
+    use super::*;
+
+    const MS: usize = TCI_AUDIO_SAMPLE_RATE as usize / 1000;
+
+    /// The queue level after each send, every 20 ms for `secs`: what
+    /// BacklogTrim leaves, and the pairs it dropped in all.
+    fn run(level_ms: impl Fn(usize) -> usize, secs: usize) -> (usize, usize) {
+        let mut trim = BacklogTrim::new();
+        let start = Instant::now();
+        let mut q: VecDeque<u8> = VecDeque::new();
+        let mut dropped = 0;
+        let mut offset = 0; // pairs dropped so far shift the level down
+        for k in 0..secs * 50 {
+            let want = (level_ms(k) * MS).saturating_sub(offset);
+            q.resize(want, 0);
+            let n = trim.after_send(&mut q, start + Duration::from_millis(20 * k as u64));
+            dropped += n;
+            offset += n;
+        }
+        (q.len(), dropped)
+    }
+
+    #[test]
+    fn a_standing_queue_is_cut_back_once() {
+        // 290 ms standing, with 20 ms of jitter on top.
+        let (left, dropped) = run(|k| 290 + (k % 3) * 10, 10);
+        assert_eq!(dropped, 250 * MS, "dropped {} ms", dropped / MS);
+        assert!(left <= 60 * MS, "{} ms left", left / MS);
+    }
+
+    #[test]
+    fn normal_jitter_is_left_alone() {
+        // Swinging between 2 and 95 ms, as a bursty producer does.
+        let (_, dropped) = run(|k| if k % 4 == 0 { 2 } else { 95 }, 10);
+        assert_eq!(dropped, 0);
+        // High most of the time, but low once in each window: not standing.
+        let (_, dropped) = run(|k| if k % 90 == 0 { 10 } else { 400 }, 10);
+        assert_eq!(dropped, 0);
+    }
 }
 
 #[cfg(test)]
