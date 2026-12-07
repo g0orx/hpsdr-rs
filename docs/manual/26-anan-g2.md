@@ -32,7 +32,7 @@ Install the arm64 `.deb` from the release page:
 2. Start hpsdr-rs. In **Discover** the G2 is listed as **Saturn**, with
    **XDMA** in the Interface and IP columns. Select it and **Start**.
 
-![Screenshot needed: Discover on a G2's own Pi, the Saturn row with XDMA](images/26-g2-discover.png)
+![Discover on a G2's own Pi: the Saturn row with XDMA](images/26-g2-discover.png)
 
 If another program still has the FPGA, the row shows **In Use** and
 can't be selected; the terminal names the program
@@ -47,6 +47,11 @@ set-up steps and the receive stream.
 
 **Autostart** in Discover ([Getting Started](01-getting-started.md#discovering-your-radio))
 is useful here: the G2's Pi can start straight into the radio.
+
+Running, the title bar shows **Saturn (P2 v2.5) at XDMA** (the version is
+the FPGA firmware's):
+
+![hpsdr-rs running on a G2's own Pi](images/26-g2-running.png)
 
 ## Audio: the radio's speaker, headphones and microphone
 

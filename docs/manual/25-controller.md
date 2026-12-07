@@ -86,7 +86,7 @@ lines aren't supported yet.
 
 ## G2 Ultra front panel
 
-![Screenshot needed: Settings → Controller with the G2 Ultra front panel chosen](images/25-controller-g2-ultra.png)
+![Settings → Controller with the G2 Ultra front panel, some controls reassigned](images/25-controller-g2-ultra.png)
 
 The ANAN G2 Ultra (G2 MkII) panel has its own microcontroller, connected
 to the G2's Raspberry Pi by a serial line, which reports the knobs and
