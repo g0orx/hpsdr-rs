@@ -44,6 +44,10 @@ The percentage (1-100%) of TX Power actually used while **TUNE** or **TWO
 TONE** is engaged from the main window -- keep this low for safe antenna/
 amplifier tuning rather than transmitting at full power.
 
+**Tune on dial frequency** (off by default): Tune's carrier goes out on
+the TX dial frequency itself, as on many radios, instead of in the middle
+of the TX filter. CW always tunes on its carrier. Saved per radio.
+
 ## Max SWR
 
 The SWR threshold (1.0-10.0:1, default 3.0:1) above which the main
@@ -57,13 +61,16 @@ back manually when it's safe to.
 
 ## TX Tail Delay
 
-Holds MOX/PTT open this many milliseconds (0-1000, default 0 = off) after
-releasing it -- Tune, Two-Tone, the main PTT/MOX control, or a remote
-CAT/rigctl/TCI client. Useful if you hear a residual beep/click in RX
-audio right after releasing (the receiver was re-enabling before whatever
-was still in flight through the TX processing chain had actually
-finished), or if an external amplifier/relay needs a moment to settle
-before the receiver re-opens.
+Holds MOX/PTT open this many milliseconds (0-1000; 75 ms for a radio
+with no saved value) after releasing it -- Tune, Two-Tone, the main
+PTT/MOX control, or a remote CAT/rigctl/TCI client. Useful if an external
+amplifier or relay needs a moment to settle before the receiver re-opens.
+
+You don't need it to stop the end of a transmission being cut off:
+hpsdr-rs keeps the radio keyed after MOX drops until the last of the
+audio already in the transmitter has been sent (Tune and Two-Tone stop
+at once), and keeps the receiver quiet until then. The tail delay comes
+on top of that.
 
 Only delays releasing -- keying up is always immediate. Does **not**
 apply to CW keying (break-in and CW text send both have their own
@@ -73,8 +80,8 @@ of the next element at any real WPM) or to disarming **Enable Transmit**
 
 ## TX Delay
 
-After keying, waits this many milliseconds (0-1000, default 0 = off)
-before sending any RF -- what Thetis calls RF delay. Everything that
+After keying, waits this many milliseconds (0-1000; 30 ms for a radio
+with no saved value) before sending any RF -- what Thetis calls RF delay. Everything that
 switches with PTT -- the radio's own PTT output and T/R relays, and a CAT
 serial port's **PTT out** line ([Settings: Network](11-settings-network.md#cat-on-serial-ports))
 -- changes over at once, so an amplifier or external relay keyed by them has
@@ -174,6 +181,11 @@ chain, and the TX-spectrum display. Disarming forces MOX off immediately if
 it was active. The PTT row on the main window only appears while this is
 enabled.
 
+A watchdog drops MOX if the transmit processing ever stops while
+transmitting (a program fault): after 2 seconds the radio unkeys, rather
+than staying on the air sending silence. The terminal says
+`tx: watchdog: ...` if it happens.
+
 ## TX audio source
 
 Chooses where TX audio comes from:
@@ -205,9 +217,16 @@ later. **Volume** sets how loud the monitor is, without changing what's
 transmitted; it's saved per radio. TCI clients can turn it on and set
 its level (`mon_enable`, `mon_volume`).
 
-## Radio Mic Connector (Angelia/Orion/Orion2 only)
+With **Send RX audio to radio** ([Settings: RX](15-settings-rx.md#send-rx-audio-to-radio))
+also on, the monitor plays in the radio's own headphones while you
+transmit too -- useful on an [ANAN G2](26-anan-g2.md) run from its own Pi,
+whose own audio output usually goes nowhere. With the radio's mic as the
+source, that monitor is taken straight from the radio's mic samples, so it
+doesn't lag behind your voice.
 
-Two settings for boards with a shared PTT/mic/bias connector:
+## Radio Mic Connector (Angelia/Orion/Orion2 and G2)
+
+Settings for boards with a shared PTT/mic/bias connector:
 
 - Connector wiring: **PTT on Ring, Mic/Bias on Tip** or **PTT on Tip, Mic/
   Bias on Ring** -- match this to how your microphone/footswitch is
@@ -216,6 +235,11 @@ Two settings for boards with a shared PTT/mic/bias connector:
   connector at all.
 - **Mic Bias Enabled** -- whether to supply bias voltage for an electret
   mic element.
+
+On every radio, the radio's own PTT input (a footswitch, or the mic's PTT)
+keys MOX in every mode, not just CW, as in piHPSDR. Releasing it only
+unkeys a transmission it keyed itself, and transmit outside the ham bands
+is refused as for the MOX button.
 
 ---
 

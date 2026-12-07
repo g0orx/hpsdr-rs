@@ -34,6 +34,14 @@ become ordinary receivers you can open with **Add Receiver**, and
 reconnect to get PureSignal back. The setting is saved, so it stays as
 you left it on later connects.
 
+On Protocol 1, the reserved receivers run all session at the radio's
+sample rate, and at 384 kHz an Angelia or Orion's five receivers need
+more than 100 Mbit Ethernet carries (the radio loses sync). So when they
+wouldn't fit, the reservation is skipped for that session and this tab
+says so: choose a lower sample rate and reconnect to use PureSignal.
+While a reservation is in place, the sample rates it can't fit are greyed
+out in Settings → RX. Protocol 2 radios have no such limit.
+
 Once enabled (and TX armed), the rest of this tab's controls appear:
 
 - **Running (continuous auto-calibrate)** checkbox.

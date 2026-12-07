@@ -38,6 +38,11 @@ menu has no Ham Radio section of its own.
 
 ### On a Raspberry Pi
 
+Use the `arm64` `.deb`. For a Pi still on Debian 11 Bullseye (as on some
+ANAN G2s) there's a separate `..._bullseye_arm64.deb`; on an
+ANAN G2, see [ANAN G2 (Saturn)](26-anan-g2.md) for running hpsdr-rs on its
+own Pi.
+
 hpsdr-rs draws with OpenGL on a Raspberry Pi: through the Pi's Vulkan
 driver its windows can flicker and fill with blocks. To try Vulkan
 anyway, start it with `WGPU_BACKEND=vulkan hpsdr-rs`. The first line it
