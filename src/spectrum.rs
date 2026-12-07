@@ -1226,7 +1226,10 @@ impl SpectrumAnalyzer {
                 0.025,
                 0.0,
                 0.010,
-                0,
+                // bfo: fexchange0 waits for WDSP's worker thread, as
+                // Thetis and piHPSDR do. With 0 a late worker meant a
+                // block of zeros and the real audio block lost.
+                1,
             );
             // Belt-and-suspenders: OpenChannel's input_samplerate param
             // may only be initial setup, with the resampler itself not
