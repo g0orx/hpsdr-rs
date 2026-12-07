@@ -190,6 +190,15 @@ const TX_DRAIN_MAX: Duration = Duration::from_millis(400);
 
 /// One sender's view of TxEnd: decides, packet by packet, whether the
 /// radio is keyed. See TxEnd.
+/// HPSDR_TXEND_TRACE=1: timing lines for the end of each over, on stderr
+/// (the TX thread, the drain, the receivers), to compare.
+pub fn tx_end_trace(msg: impl FnOnce() -> String) {
+    static START: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
+    if let Some(start) = START.get_or_init(|| std::env::var_os("HPSDR_TXEND_TRACE").map(|_| Instant::now())) {
+        eprintln!("txend {:9.1} ms  {}", start.elapsed().as_secs_f64() * 1000.0, msg());
+    }
+}
+
 struct TxDrain {
     end: TxEnd,
     keyed: bool,
@@ -218,6 +227,10 @@ impl TxDrain {
         if !self.keyed {
             return false;
         }
+        if self.since.is_none() {
+            let queued = tx_iq.lock().unwrap().len();
+            tx_end_trace(|| format!("drain: MOX dropped, {} IQ pairs queued", queued / 2));
+        }
         let elapsed = self.since.get_or_insert_with(Instant::now).elapsed();
         let queued = tx_iq.lock().unwrap().len();
         let more = !cw
@@ -229,6 +242,15 @@ impl TxDrain {
         if more {
             return true;
         }
+        tx_end_trace(|| {
+            format!(
+                "drain: radio unkeyed {:.1} ms after MOX dropped, {} pairs left, cw {cw}, unkey_now {}, tail_queued {}",
+                elapsed.as_secs_f64() * 1000.0,
+                queued / 2,
+                self.end.unkey_now.load(Ordering::Relaxed),
+                self.end.tail_queued.load(Ordering::Relaxed)
+            )
+        });
         tx_iq.lock().unwrap().clear();
         self.keyed = false;
         self.since = None;

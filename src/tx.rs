@@ -2213,6 +2213,12 @@ fn run(
             // The end of the over (see Over), before the queues are
             // cleared below.
             if let Some(ended) = over.take() {
+                let kind = match &ended {
+                    Over::Nothing => "nothing",
+                    Over::Carrier(_) => "carrier",
+                    Over::Voice(_) => "voice",
+                };
+                crate::radio::tx_end_trace(|| format!("tx: MOX dropped, over was {kind}"));
                 let (p, send) = match ended {
                     Over::Nothing => (None, false),
                     Over::Carrier(p) => (Some(p), false),
@@ -2293,6 +2299,7 @@ fn run(
                         thread::sleep(Duration::from_millis(1));
                     }
                 }
+                crate::radio::tx_end_trace(|| format!("tx: tail done ({kind})"));
                 tail_queued.store(true, Ordering::Relaxed);
             }
             // Not transmitting -- drop any mic/TCI audio that
