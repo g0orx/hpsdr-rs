@@ -23,6 +23,15 @@ pub const BUFFER_SIZE: usize = 1024;
 /// How long the demodulator is still fed silence after a transmission
 /// ends, except in CW -- see run(), where it's used.
 const RX_SILENCE_AFTER_TX_MS: usize = 31;
+/// IQ silenced when a receiver's channel opens, after its queue is
+/// cleared. REAL TRACE 2026-12-07 (ANAN-8000DLE, P2): changing the
+/// sample rate, the radio sends one chunk of IQ at 0.8-0.99 of full
+/// scale (noise is ~0.0006) when its DDC switches rate. It came 23 and
+/// 133 ms into the new channel's IQ -- in the old-rate backlog that
+/// built up while the channel was rebuilt -- and came out as a
+/// full-scale click ~10 ms long. Clearing the queue drops it; this
+/// covers a switch that arrives just after.
+const RX_SILENCE_AT_OPEN_MS: usize = 50;
 const RXA_FFT_SIZE: i32 = 2048;
 const DSP_RATE: i32 = 48_000;
 const OUTPUT_RATE: i32 = 48_000;
@@ -1226,7 +1235,10 @@ impl SpectrumAnalyzer {
                 0.025,
                 0.0,
                 0.010,
-                0,
+                // bfo: fexchange0 waits for WDSP's worker thread, as
+                // Thetis and piHPSDR do. With 0 a late worker meant a
+                // block of zeros and the real audio block lost.
+                1,
             );
             // Belt-and-suspenders: OpenChannel's input_samplerate param
             // may only be initial setup, with the resampler itself not
@@ -2163,9 +2175,15 @@ fn run(
     // (the LO at the last restart, (zoom, pan, agc_auto)).
     let mut nf_view: Option<(f64, (i32, u32, bool))> = None;
     // IQ samples still to be silenced after TX -- see where it's set.
-    let mut rx_silence_left: usize = 0;
+    // Starts with RX_SILENCE_AT_OPEN_MS, after clearing what queued up
+    // while the channel was (re)built: see there.
+    let mut rx_silence_left: usize = sample_rate.max(0) as usize * RX_SILENCE_AT_OPEN_MS / 1000;
+    iq_buffer.lock().unwrap().clear();
     // radio.rs's tx_end_trace: muted last chunk, and samples still to trace.
-    let (mut was_muting, mut trace_left) = (false, 0usize);
+    // Also the first 0.6 s after the channel opens (a sample rate change
+    // reopens it): see RX_SILENCE_AT_OPEN_MS.
+    let (mut was_muting, mut trace_left) = (false, sample_rate.max(0) as usize * 6 / 10);
+    crate::radio::tx_end_trace(|| format!("rx: channel {channel} opened at {sample_rate} Hz"));
 
     while !stop.load(Ordering::Relaxed) {
         chunk.clear();
@@ -2606,6 +2624,32 @@ impl SpectrumHandle {
         radio_keyed: Arc<AtomicBool>,
         mute_local_for_tci: Arc<AtomicBool>,
     ) -> Self {
+        Self::start_with_recorder(
+            channel,
+            iq_buffer,
+            sample_rate,
+            rx_audio_to_radio,
+            mox,
+            radio_keyed,
+            mute_local_for_tci,
+            AudioRecorder::new(),
+        )
+    }
+
+    /// As start, but writing into `recorder`: a rebuild (sample rate
+    /// change) passes the old receiver's, so a recording carries on
+    /// through it into the same file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_recorder(
+        channel: i32,
+        iq_buffer: Arc<Mutex<VecDeque<IqSample>>>,
+        sample_rate: i32,
+        rx_audio_to_radio: Option<Arc<Mutex<VecDeque<f32>>>>,
+        mox: Arc<AtomicBool>,
+        radio_keyed: Arc<AtomicBool>,
+        mute_local_for_tci: Arc<AtomicBool>,
+        recorder: AudioRecorder,
+    ) -> Self {
         let display = Arc::new(Mutex::new(SpectrumDisplay::default()));
         let demod_params = Arc::new(Mutex::new(DemodParams::default()));
         let audio_out: Arc<Mutex<VecDeque<(f32, f32)>>> =
@@ -2619,7 +2663,6 @@ impl SpectrumHandle {
         let duplex = Arc::new(AtomicBool::new(false));
         let psk_status = Arc::new(Mutex::new(BeaconStatus::default()));
         let psk_beacon_offset = Arc::new(Mutex::new(None));
-        let recorder = AudioRecorder::new();
         let stop = Arc::new(AtomicBool::new(false));
         let iq_buffer_for_clear = Arc::clone(&iq_buffer);
         let thread = {

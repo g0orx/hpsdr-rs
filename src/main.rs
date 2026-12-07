@@ -20221,7 +20221,8 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
     connected.audio_output = None;
     connected.spectrum.stop();
 
-    let spectrum = SpectrumHandle::start(
+    // The same recorder, so a recording runs on through the change.
+    let spectrum = SpectrumHandle::start_with_recorder(
         0,
         Arc::clone(&connected.session.iq_buffers[0]),
         new_rate as i32,
@@ -20229,6 +20230,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
         Arc::clone(&connected.session.mox),
         Arc::clone(&connected.session.tx_end.radio_keyed),
         Arc::clone(&connected.session.mute_local_audio_for_tci),
+        connected.spectrum.recorder.clone(),
     );
     spectrum.set_mode(mode);
     spectrum.set_width_hz(width_hz);
@@ -20445,7 +20447,8 @@ fn change_extra_receiver_sample_rate(rx: &mut ExtraReceiver, new_rate: u32) {
     rx.audio_output = None;
     rx.spectrum.stop();
 
-    let spectrum = SpectrumHandle::start(
+    // The same recorder, so a recording runs on through the change.
+    let spectrum = SpectrumHandle::start_with_recorder(
         rx.ddc_index as i32,
         Arc::clone(&rx.iq_buffer),
         new_rate as i32,
@@ -20453,6 +20456,7 @@ fn change_extra_receiver_sample_rate(rx: &mut ExtraReceiver, new_rate: u32) {
         Arc::clone(&rx.mox),
         Arc::clone(&rx.radio_keyed),
         Arc::clone(&rx.mute_local_audio_for_tci),
+        rx.spectrum.recorder.clone(),
     );
     spectrum.set_mode(mode);
     spectrum.set_width_hz(width_hz);

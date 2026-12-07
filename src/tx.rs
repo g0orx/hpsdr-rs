@@ -649,7 +649,10 @@ impl TxProcessor {
                 0.025,
                 0.0,
                 0.010,
-                0,
+                // bfo: fexchange0 waits for WDSP's worker thread, as
+                // Thetis and piHPSDR do. With 0 a late worker meant a
+                // block of zeros in the TX IQ and the real block lost.
+                1,
             );
 
             // Every call below this point was entirely missing before
@@ -2245,8 +2248,9 @@ fn run(
                     queued.resize(queued_blocks * TX_BUFFER_SIZE, 0.0);
                     let silence = [0.0f32; TX_BUFFER_SIZE];
                     let (mut silent, mut quiet) = (0usize, 0usize);
-                    // Blocks WDSP had no output ready for (fexchange0 with
-                    // bfo 0 doesn't wait) don't count as quiet; this caps them.
+                    // Blocks with a fexchange0 error don't count as quiet;
+                    // this caps them. (bfo is 1, so fexchange0 waits for
+                    // WDSP's output and there shouldn't be any.)
                     let mut tries = 0usize;
                     for k in 0.. {
                         let block: &[f32] = if k < queued_blocks {
@@ -2294,9 +2298,6 @@ fn run(
                                 out.push_back(v);
                             }
                         }
-                        // Time for WDSP's own worker thread to make the
-                        // next block's output.
-                        thread::sleep(Duration::from_millis(1));
                     }
                 }
                 crate::radio::tx_end_trace(|| format!("tx: tail done ({kind})"));
