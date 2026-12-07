@@ -9602,15 +9602,21 @@ impl eframe::App for HpsdrApp {
                     // CTUN is on pan_offset_hz already carries the CTUN
                     // offset itself, so this stays exactly the same value
                     // as before in every non-transmitting case.
-                    // Transmitting through an FM repeater shift: the TX
-                    // trace is centred on the shifted carrier, so the
-                    // scale and band edges move with it, as VFO-A does.
-                    let repeater_shift_hz = if transmitting
-                        && !tx_on_b
-                        && current_mode == spectrum::Mode::Fmn
-                        && connected.fm_shift != 0
-                    {
-                        connected.tx_rf_frequency_hz.load(Ordering::Relaxed) as f64 - displayed_freq_hz as f64
+                    // While transmitting, the TX trace is centred on
+                    // the real TX frequency, which isn't VFO-A's dial
+                    // with Split (VFO-B), an FM repeater shift or XIT.
+                    // Move the scale and band edges with it. CW's
+                    // pitch is taken back out: the CW filter overlay
+                    // is already shifted for it (tx_inset_filter).
+                    let repeater_shift_hz = if transmitting {
+                        let cw_pitch_hz = match current_mode {
+                            spectrum::Mode::Cwu => spectrum::cw_pitch_hz().round(),
+                            spectrum::Mode::Cwl => -spectrum::cw_pitch_hz().round(),
+                            _ => 0.0,
+                        };
+                        connected.tx_rf_frequency_hz.load(Ordering::Relaxed) as f64
+                            - displayed_freq_hz as f64
+                            - cw_pitch_hz
                     } else {
                         0.0
                     };
