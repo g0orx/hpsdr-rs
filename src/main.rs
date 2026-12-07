@@ -5030,7 +5030,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
     settings.puresignal_reserve = cfg.puresignal_reserve.unwrap_or(true);
     settings.puresignal_enabled = cfg.puresignal_enabled.unwrap_or(false)
         && settings.puresignal_reserve
-        && radio::puresignal_supported(device.protocol, device.board, device.supported_receivers);
+        && radio::puresignal_reservable(device.protocol, device.board, device.supported_receivers, settings.sample_rate);
     settings.diversity_enabled = cfg.diversity_enabled.unwrap_or(false);
     settings.diversity_gain_db = cfg.diversity_gain_db.unwrap_or(0.0);
     settings.diversity_phase_deg = cfg.diversity_phase_deg.unwrap_or(0.0);
@@ -5960,7 +5960,12 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 puresignal_enabled: settings.puresignal_enabled,
                 puresignal_reserve: settings.puresignal_reserve,
                 puresignal_reserved: settings.puresignal_reserve
-                    && radio::puresignal_supported(device.protocol, device.board, device.supported_receivers),
+                    && radio::puresignal_reservable(
+                        device.protocol,
+                        device.board,
+                        device.supported_receivers,
+                        settings.sample_rate,
+                    ),
                 diversity_enabled: settings.diversity_enabled,
                 eq_tab_is_tx: false,
                 ps_was_correcting: false,
@@ -12452,8 +12457,25 @@ impl eframe::App for HpsdrApp {
                                         for &rate in rates {
                                             let selected = rate == connected.sample_rate;
                                             let label = format!("{}", rate / 1000);
+                                            // P1: the receivers reserved for PureSignal
+                                            // when this session connected are sent at
+                                            // every rate, and can't be dropped live --
+                                            // see radio::puresignal_reservable.
+                                            let too_fast = connected.puresignal_reserved
+                                                && !radio::puresignal_reservable(
+                                                    connected.device.protocol,
+                                                    connected.device.board,
+                                                    connected.device.supported_receivers,
+                                                    rate,
+                                                );
                                             if ui
-                                                .add(egui::Button::selectable(selected, label))
+                                                .add_enabled(!too_fast, egui::Button::selectable(selected, label))
+                                                .on_disabled_hover_text(
+                                                    "Too fast with PureSignal's receivers reserved: on Protocol 1 \
+                                                     they would need more than 100 Mbit Ethernet carries. Turn off \
+                                                     Settings -> PureSignal -> Reserve receivers for PureSignal \
+                                                     and reconnect to use this rate.",
+                                                )
                                                 .clicked()
                                                 && !selected
                                             {
@@ -14477,7 +14499,25 @@ impl eframe::App for HpsdrApp {
                                     {
                                         settings_changed = true;
                                     }
-                                    if connected.puresignal_reserve != connected.puresignal_reserved {
+                                    // See radio::puresignal_reservable: on P1 the
+                                    // reserved receivers may not fit at this rate.
+                                    let reservable_at_rate = radio::puresignal_reservable(
+                                        connected.device.protocol,
+                                        connected.device.board,
+                                        connected.device.supported_receivers,
+                                        connected.sample_rate,
+                                    );
+                                    if connected.puresignal_reserve && !connected.puresignal_reserved && !reservable_at_rate {
+                                        ui.colored_label(
+                                            readable(ui, egui::Color32::from_rgb(220, 160, 40)),
+                                            format!(
+                                                "Not reserved at {} kHz: the extra receivers would need more \
+                                                 than 100 Mbit Ethernet carries on Protocol 1. Choose a lower \
+                                                 sample rate and reconnect to use PureSignal.",
+                                                connected.sample_rate / 1000
+                                            ),
+                                        );
+                                    } else if connected.puresignal_reserve != connected.puresignal_reserved {
                                         ui.colored_label(
                                             readable(ui, egui::Color32::from_rgb(220, 160, 40)),
                                             "Takes effect when you next connect.",

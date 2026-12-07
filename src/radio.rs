@@ -548,6 +548,37 @@ pub fn puresignal_supported(protocol: u8, board: Boards, receivers: u8) -> bool 
     ps_feedback_config(protocol, board, receivers).is_some()
 }
 
+/// The most a Protocol 1 IQ stream may use of 100 Mbit Ethernet.
+const P1_MAX_STREAM_BITS_PER_SEC: f64 = 95e6;
+
+/// Whether `receivers` Protocol 1 receivers at `sample_rate` fit on
+/// 100 Mbit Ethernet. P1 sends every receiver at the one sample rate in
+/// the same stream. A 1032-byte packet carries two 512-byte frames of
+/// (512 - 8) / (6 * receivers + 2) samples each; with the UDP, IP and
+/// Ethernet overhead each packet is about 1098 bytes on the wire.
+pub fn p1_stream_fits(receivers: u8, sample_rate: u32) -> bool {
+    let n = receivers.max(1) as usize;
+    let samples_per_frame = (USB_FRAME_SIZE - 8) / (6 * n + 2);
+    let packets_per_sec = sample_rate as f64 / (2 * samples_per_frame) as f64;
+    packets_per_sec * 1098.0 * 8.0 <= P1_MAX_STREAM_BITS_PER_SEC
+}
+
+/// Whether PureSignal's receivers can be reserved for a session at this
+/// sample rate. On Protocol 1 the reservation makes the radio send every
+/// reserved receiver all the time (5 on an Angelia/Orion), so it is
+/// skipped when that won't fit. REAL REPORT (2026-12-03, ANAN-100D, P1,
+/// firmware 6.0): 384K gave "frame sync lost" with the reservation on
+/// (5 x 384K is ~112 Mbit/s) and was fine with it off. The sample rate
+/// can't add receivers mid-session, so main.rs also refuses 384K while
+/// a reservation that wouldn't fit there is in place.
+pub fn puresignal_reservable(protocol: u8, board: Boards, receivers: u8, sample_rate: u32) -> bool {
+    match ps_feedback_config(protocol, board, receivers) {
+        Some((_, tx_idx, _)) if protocol == 1 => p1_stream_fits(tx_idx + 1, sample_rate),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 fn ps_feedback_config(protocol: u8, board: Boards, receivers: u8) -> Option<(u8, u8, Option<u8>)> {
     match protocol {
         1 => match board {
@@ -2280,7 +2311,15 @@ fn start_protocol1(
     // `settings.puresignal_reserve` off skips the reservation entirely,
     // exactly as on a board without PureSignal, so every receiver the
     // board has is available to "Add Receiver".
-    let ps_config = if settings.puresignal_reserve { ps_feedback_config(1, device.board, device.supported_receivers) } else { None };
+    // Not at a sample rate the reserved receivers can't fit on the wire
+    // (see puresignal_reservable).
+    let ps_config = if settings.puresignal_reserve
+        && puresignal_reservable(1, device.board, device.supported_receivers, settings.sample_rate)
+    {
+        ps_feedback_config(1, device.board, device.supported_receivers)
+    } else {
+        None
+    };
     let mut real_receivers = match ps_config {
         Some((_, _, Some(max_real))) => settings.receivers.max(1).min(max_real),
         Some((_, _, None)) | None => settings.receivers.max(1),
@@ -9821,6 +9860,20 @@ mod tests {
         }
         let waited = start.elapsed();
         assert!(waited >= TX_DRAIN_MAX && waited < TX_DRAIN_MAX + Duration::from_millis(100), "{waited:?}");
+    }
+
+    /// The 100D report: an Angelia's 5 reserved P1 receivers don't fit at
+    /// 384K, but do at 192K; a lone receiver (the HL2 case) fits at 384K.
+    #[test]
+    fn p1_puresignal_reservation_respects_ethernet() {
+        assert!(!puresignal_reservable(1, Boards::Angelia, 5, 384_000));
+        assert!(puresignal_reservable(1, Boards::Angelia, 5, 192_000));
+        assert!(p1_stream_fits(1, 384_000));
+        assert!(p1_stream_fits(2, 384_000));
+        assert!(!p1_stream_fits(5, 384_000));
+        // P2 has its own packets per DDC, and no such limit here.
+        assert!(puresignal_reservable(2, Boards::Angelia, 5, 1_536_000));
+        assert!(!puresignal_reservable(1, Boards::Metis, 2, 48_000));
     }
 
     /// What main.rs's connect decides for this Pluto: whether its FPGA
