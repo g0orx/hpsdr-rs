@@ -2254,14 +2254,18 @@ fn run(
                             }
                             &silence
                         };
+                        // Tune and Two Tone off: their generator never goes
+                        // quiet, so the chain ran out to the limit every time.
+                        // Off, it empties like a voice over (whose own
+                        // tune/two_tone are off anyway).
                         let (iq, error) = processor.process(
                             block,
                             p.mode,
                             p.mic_gain,
                             p.width_hz,
                             p.filter,
-                            p.tune,
-                            p.two_tone,
+                            false,
+                            false,
                             p.eq,
                             p.compressor_enabled,
                             p.compressor_gain_db,
@@ -3580,6 +3584,38 @@ mod tail_tests {
         let first = peak(&out[..out.len().min(2 * 192 * 100)]);
         println!("next over, silent mic: first 100 ms peak {first:.4}");
         assert!(first < 0.01, "the next over started with the end of the last one");
+
+        // Over 3, Tune: the generator is switched off for the run-out, so
+        // the chain empties quickly instead of running to the limit, and
+        // nothing of the carrier is queued.
+        handle.set_tune(true);
+        mox.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(300));
+        let carrier = peak(&tx_iq_out.lock().unwrap().iter().copied().collect::<Vec<_>>());
+        mox.store(false, Ordering::Relaxed);
+        let at_release = tx_iq_out.lock().unwrap().len();
+        let start = Instant::now();
+        while !tail_queued.load(Ordering::Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(1), "tail_queued never set after Tune");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let tune_tail_ms = start.elapsed().as_secs_f64() * 1000.0;
+        handle.set_tune(false);
+        let queued_after = tx_iq_out.lock().unwrap().len() - at_release;
+        println!("Tune: carrier peak {carrier:.3}; run-out {tune_tail_ms:.0} ms, {queued_after} floats queued after");
+        assert!(carrier > 0.5, "no Tune carrier");
+        assert_eq!(queued_after, 0, "Tune's run-out was queued for sending");
+
+        // Over 4, silent: no carrier left from Tune.
+        tx_iq_out.lock().unwrap().clear();
+        thread::sleep(Duration::from_millis(100));
+        mox.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(300));
+        mox.store(false, Ordering::Relaxed);
+        let out: Vec<f32> = tx_iq_out.lock().unwrap().iter().copied().collect();
+        let first = peak(&out[..out.len().min(2 * 192 * 100)]);
+        println!("after Tune, silent mic: first 100 ms peak {first:.4}");
+        assert!(first < 0.01, "the next over started with Tune's carrier");
 
         feeding.store(false, Ordering::Relaxed);
         feeder.join().unwrap();
