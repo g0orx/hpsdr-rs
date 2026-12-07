@@ -2609,6 +2609,32 @@ impl SpectrumHandle {
         radio_keyed: Arc<AtomicBool>,
         mute_local_for_tci: Arc<AtomicBool>,
     ) -> Self {
+        Self::start_with_recorder(
+            channel,
+            iq_buffer,
+            sample_rate,
+            rx_audio_to_radio,
+            mox,
+            radio_keyed,
+            mute_local_for_tci,
+            AudioRecorder::new(),
+        )
+    }
+
+    /// As start, but writing into `recorder`: a rebuild (sample rate
+    /// change) passes the old receiver's, so a recording carries on
+    /// through it into the same file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_recorder(
+        channel: i32,
+        iq_buffer: Arc<Mutex<VecDeque<IqSample>>>,
+        sample_rate: i32,
+        rx_audio_to_radio: Option<Arc<Mutex<VecDeque<f32>>>>,
+        mox: Arc<AtomicBool>,
+        radio_keyed: Arc<AtomicBool>,
+        mute_local_for_tci: Arc<AtomicBool>,
+        recorder: AudioRecorder,
+    ) -> Self {
         let display = Arc::new(Mutex::new(SpectrumDisplay::default()));
         let demod_params = Arc::new(Mutex::new(DemodParams::default()));
         let audio_out: Arc<Mutex<VecDeque<(f32, f32)>>> =
@@ -2622,7 +2648,6 @@ impl SpectrumHandle {
         let duplex = Arc::new(AtomicBool::new(false));
         let psk_status = Arc::new(Mutex::new(BeaconStatus::default()));
         let psk_beacon_offset = Arc::new(Mutex::new(None));
-        let recorder = AudioRecorder::new();
         let stop = Arc::new(AtomicBool::new(false));
         let iq_buffer_for_clear = Arc::clone(&iq_buffer);
         let thread = {
