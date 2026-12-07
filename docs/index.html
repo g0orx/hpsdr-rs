@@ -117,7 +117,7 @@ footer a { color: var(--accent); }
 
 <div class="wrap">
   <header>
-    <div class="eyebrow">openHPSDR client · v0.16.0</div>
+    <div class="eyebrow">openHPSDR client · v0.17.0</div>
     <h1>hpsdr-rs</h1>
     <p class="lede"><strong>A free, open-source SDR client for openHPSDR radios and more,</strong> written in Rust with egui and using WDSP for the signal processing. It runs on Linux (including the Raspberry Pi), Windows and macOS. GPL-3.0-or-later, by John Melton G0ORX.</p>
     <div class="links">
@@ -137,7 +137,8 @@ footer a { color: var(--accent); }
     <section class="wide">
       <h2>Supported radios</h2>
       <ul class="f cols">
-        <li><strong>openHPSDR Protocol 1 and 2 over Ethernet:</strong> Metis, Hermes, Angelia, Orion and Orion2 (the ANAN range, 10E to 8000DLE) and Hermes Lite 2.</li>
+        <li><strong>openHPSDR Protocol 1 and 2 over Ethernet:</strong> Metis, Hermes, Angelia, Orion and Orion2 (the ANAN range, 10E to 8000DLE), Saturn (ANAN G2) and Hermes Lite 2.</li>
+        <li><strong>ANAN G2 on its own Raspberry Pi,</strong> in place of p2app, talking to the FPGA directly over XDMA, with the radio's speaker, headphones, mic and PTT.</li>
         <li><strong>Original Ozy/Mercury/Penny</strong> over USB, with the firmware loaded from bundled files.</li>
         <li><strong>ADALM-Pluto</strong> and clones, over the network. <span class="tag">TX not yet on air</span></li>
         <li><strong>Receive only:</strong> RX-888 Mk2, RTL-SDR dongles (direct sampling below 24 MHz) and MSI.SDR / MSi2500 sticks. Several dongles at once, each kept by USB port.</li>
@@ -165,7 +166,8 @@ footer a { color: var(--accent); }
         <li>Mic audio through WDSP's TX chain with ALC, compressor, TX equalizer and power/SWR/ALC meters. Also works with no local mic (CW, TCI audio, the radio's own mic).</li>
         <li>PureSignal PA linearisation on both protocols, switchable live.</li>
         <li>9-point PA calibration per band, Tune at a separate reduced power, two-tone test, TX spectrum.</li>
-        <li>Dual VFO with Split and Duplex, TX tail delay.</li>
+        <li>Dual VFO with Split and Duplex; the spectrum scale follows the TX frequency while transmitting.</li>
+        <li>TX delay and tail delay, with the radio kept keyed until the last of the audio has been sent; Tune on the dial frequency or mid-filter.</li>
         <li>FM repeater shift, CTCSS, and FM deviation of 5 or 2.5 kHz.</li>
         <li>CW: radio keyer settings with break-in, PC sidetone with smooth edges, five stored messages, TX offset by the CW pitch.</li>
       </ul>
@@ -176,7 +178,7 @@ footer a { color: var(--accent); }
       <ul class="f">
         <li><strong>TCI</strong> (modelled on Thetis), <strong>rigctl</strong> (Hamlib) and <strong>Kenwood TS-2000 CAT</strong> for WSJT-X, N1MM+, Log4OM and similar. CAT also on up to 3 serial ports for amplifiers.</li>
         <li>MIDI control surfaces with learn mode and Thetis Midi2Cat import.</li>
-        <li>Raspberry Pi front panels: piHPSDR's Controller 1, 2 V1, 2 V2 and G2.</li>
+        <li>Raspberry Pi front panels: piHPSDR's Controller 1, 2 V1, 2 V2, the G2 V1 front panel and the G2 Ultra's serial front panel.</li>
         <li>Open-collector outputs, filter boards (Alex, Apollo, Charly25, N2ADR), per-band RX/TX antennas, HL2 IO board and audio codec add-on.</li>
         <li>Selectable audio devices, for virtual audio cables.</li>
       </ul>
@@ -207,9 +209,10 @@ footer a { color: var(--accent); }
       <h2>Also</h2>
       <ul class="f">
         <li>Compact layout for 7" displays, chosen automatically by screen size, and full screen.</li>
+        <li>Power button, as in Thetis, and Autostart of the last radio from Discover.</li>
         <li>FPGA firmware updates (bootloader or in-application) and static IP setup.</li>
-        <li>Installers: Windows <span class="mono">.msi</span>; macOS for Apple Silicon; Linux AppImage, <span class="mono">.deb</span> and <span class="mono">.rpm</span> for x86_64 and ARM64.</li>
-        <li>A 25-chapter user manual, also as a PDF.</li>
+        <li>Installers: Windows <span class="mono">.msi</span>; macOS for Apple Silicon; Linux AppImage, <span class="mono">.deb</span> and <span class="mono">.rpm</span> for x86_64 and ARM64, plus an ARM64 <span class="mono">.deb</span> for Debian 11 Bullseye.</li>
+        <li>A 26-chapter user manual, also as a PDF.</li>
       </ul>
     </section>
   </div>
@@ -217,7 +220,7 @@ footer a { color: var(--accent); }
   <footer>
     <p>Always bench-test into a dummy load at reduced drive before transmitting into an antenna, especially after a new build.</p>
     <p>Demos: <a href="audio-demo.html">noise reduction audio</a> · <a href="qo100-demo.html">QO-100</a>.</p>
-    <p>Summary as of v0.16.0, 25 November 2026. Details and status for each radio are in the <a href="https://github.com/g0orx/hpsdr-rs#readme">README</a>.</p>
+    <p>Summary as of v0.17.0, 7 December 2026. Details and status for each radio are in the <a href="https://github.com/g0orx/hpsdr-rs#readme">README</a>.</p>
   </footer>
 </div>
 </body>
