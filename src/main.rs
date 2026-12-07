@@ -3767,6 +3767,8 @@ struct ConnectedState {
     /// other frequency change goes through, then this is updated to
     /// match so the same request isn't reapplied every frame.
     last_requested_frequency_hz: u64,
+    /// When frame_logic last ran, by a frame or the service thread.
+    logic_ran_at: Instant,
     /// VFO B -- a second, independently-remembered frequency. Set via
     /// the Copy A->B/Copy B->A/Swap A<->B buttons, or by scrolling
     /// directly on its own box (see vfo_b_scroll_accum below) -- unlike
@@ -4374,8 +4376,74 @@ struct ConnectedState {
 
 enum AppState {
     Discovering(DiscoveryWindow),
-    Connected(ConnectedState),
+    Connected(ConnectedHandle),
     Error(String),
+}
+
+/// How long frames may stop running frame_logic before the service thread
+/// runs it instead. Frames normally run it every 33 ms.
+const LOGIC_STALL: Duration = Duration::from_millis(50);
+
+/// The connected radio's state, shared by the frames and a service thread
+/// that runs frame_logic while frames stall. REAL REPORT (Raspberry Pi,
+/// monitor in DPMS standby): the present waited about a second for the
+/// monitor, so TCI frequency changes were applied up to a second late,
+/// and TCI then reported the old frequency. A minimized or hidden window
+/// slows the frames the same way on any system. TCI, CAT, rigctl, MIDI,
+/// the front-panel controller and the safety checks (a radio that may not
+/// transmit is never left keyed; a stuck CW key) now never wait for the
+/// screen.
+struct ConnectedHandle {
+    // Declared first, so dropped first: the thread is joined before the
+    // state goes, and the state is always dropped on the UI thread.
+    _service: LogicService,
+    state: Arc<Mutex<ConnectedState>>,
+}
+
+struct LogicService {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for LogicService {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl ConnectedHandle {
+    fn new(connected: ConnectedState, ctx: &egui::Context) -> Self {
+        let state = Arc::new(Mutex::new(connected));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let weak = Arc::downgrade(&state);
+        let ctx = ctx.clone();
+        let thread_stop = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("frame-logic".into())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(10));
+                    let Some(state) = weak.upgrade() else { break };
+                    // Never wait for the lock: a frame holding it is
+                    // running frame_logic itself, and the UI thread may be
+                    // joining this thread while it holds it.
+                    let mut connected = match state.try_lock() {
+                        Ok(c) => c,
+                        Err(std::sync::TryLockError::WouldBlock) => continue,
+                        Err(std::sync::TryLockError::Poisoned(_)) => break,
+                    };
+                    if connected.logic_ran_at.elapsed() >= LOGIC_STALL {
+                        let _ = frame_logic(&mut connected, &ctx);
+                    }
+                }
+            })
+            .map_err(|e| eprintln!("frame-logic: couldn't start the service thread: {e}"))
+            .ok();
+        ConnectedHandle { _service: LogicService { stop, thread }, state }
+    }
 }
 
 struct HpsdrApp {
@@ -5692,6 +5760,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 ctun,
                 ctun_frequency_hz,
                 last_requested_frequency_hz: initial_frequency_hz as u64,
+                logic_ran_at: Instant::now(),
                 vfo_b_frequency_hz,
                 vfo_b_scroll_accum: 0.0,
                 split,
@@ -5902,6 +5971,992 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
     }
 }
 
+/// What the frame draws with, from frame_logic.
+struct FrameLogic {
+    rigctl_status: Option<bool>,
+    tci_status: Option<bool>,
+    cat_status: Option<bool>,
+    web_status: Option<bool>,
+    remote_clients: usize,
+    freq_hz: u32,
+    sample_rate: u32,
+    current_mode: spectrum::Mode,
+    current_width: f64,
+    passband: (f64, f64),
+    current_gain: f32,
+    current_agc: spectrum::Agc,
+    agc_params: spectrum::DemodParams,
+    ctun_offset_hz: f64,
+    tx_passband: (f64, f64),
+    tx_inset_filter_hz: (f64, f64),
+    tx_inset_shown_hz: (f64, f64),
+    dial_freq_hz: u32,
+    xvtr_rf_offset_hz: i64,
+    active_xvtr_name: Option<String>,
+    displayed_freq_hz: u64,
+    vfo_b_rf_offset_hz: i64,
+    tx_on_b: bool,
+}
+
+/// The connected frame's logic: network/MIDI/controller requests, the
+/// safety checks, and the state the radio threads and TCI/CAT read.
+/// Run by every frame, and by the service thread when frames stall
+/// (see spawn_logic_service).
+fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogic {
+    connected.logic_ran_at = Instant::now();
+    // None = not running, Some(false) = listening/idle,
+    // Some(true) = a client is currently connected. Drives
+    // the gray/green/red status text in the main panel.
+    let rigctl_status: Option<bool> = connected.rigctl_server.as_ref().map(|s| s.is_connected());
+    let tci_status: Option<bool> = connected.tci_server.as_ref().map(|s| s.is_connected());
+    // CAT: the TCP server or any serial port; "connected"
+    // = a TCP client, or a serial port open.
+    let cat_serial_running = connected.cat_serial.iter().any(|slot| slot.running.is_some());
+    let cat_serial_open = connected
+        .cat_serial
+        .iter()
+        .any(|slot| slot.running.as_ref().is_some_and(|p| p.state() == cat::SerialState::Open));
+    let cat_status: Option<bool> = match (&connected.cat_server, cat_serial_running) {
+        (None, false) => None,
+        (server, _) => Some(server.as_ref().is_some_and(|s| s.is_connected()) || cat_serial_open),
+    };
+    // The web client server: running, and whether a remote
+    // client is connected -- through TCI, which it uses.
+    let remote_clients = connected.tci_server.as_ref().map_or(0, |s| s.remote_clients());
+    let web_status: Option<bool> = connected.web_server.as_ref().map(|_| remote_clients > 0);
+    let freq_hz = connected
+        .session
+        .frequency_hz
+        .load(std::sync::atomic::Ordering::Relaxed);
+    // Used by both protocols -- see radio::drive_byte_for_watts.
+    // gain_db is the flat per-band base (pa_calibration,
+    // calibrated at max_tx_power_watts, i.e. 100% of the
+    // drive curve) MINUS the current commanded power's
+    // interpolated drive-linearization adjustment (0.0 for
+    // an uncalibrated band, so this is a no-op until the
+    // user actually populates a curve) -- see
+    // resolved_pa_drive_adjust_db's own doc comment for the
+    // real-hardware report this corrects.
+    let gain_db = resolved_pa_gain_db(&connected.pa_calibration, freq_hz, connected.device.board)
+        - resolved_pa_drive_adjust_db(
+            &connected.pa_drive_adjust,
+            freq_hz,
+            connected.session.tx_power_watts.load(std::sync::atomic::Ordering::Relaxed),
+            connected.max_tx_power_watts,
+        );
+    connected.session.pa_gain_db.store(gain_db.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    // See RadioSession::tune_active's doc comment -- P1/
+    // HermesLite2-only (harmless no-op to also store this on
+    // every other board/protocol rather than special-casing
+    // it here, same reasoning as pa_gain_db just above).
+    connected
+        .session
+        .tune_active
+        .store(connected.tune_active, std::sync::atomic::Ordering::Relaxed);
+    let sample_rate = connected.sample_rate;
+    let current_mode = connected.spectrum.mode();
+    let cw_mode_selected = matches!(current_mode, spectrum::Mode::Cwl | spectrum::Mode::Cwu);
+    // Stuck-key protection -- see CW_STUCK_KEY_TIMEOUT and
+    // ConnectedState::cw_stuck_key_lockout's own doc
+    // comments. Tracked from the radio's own real-time
+    // keyed/PTT readback independent of cw_mode_selected
+    // below, so a stuck paddle is caught the same way
+    // regardless of exactly when CW mode was selected.
+    let radio_keyed = connected.session.cw_ptt_active.load(Ordering::Relaxed);
+    let contacts_closed = connected.session.cw_paddle_contacts.load(Ordering::Relaxed) != 0;
+    if contacts_closed {
+        let since = *connected.cw_ptt_continuous_since.get_or_insert_with(Instant::now);
+        if radio_keyed && !connected.cw_stuck_key_lockout && since.elapsed() >= CW_STUCK_KEY_TIMEOUT {
+            eprintln!(
+                "radio: CW paddle held continuously for over {:.0}s -- disarming the internal keyer (stuck key protection) until it's released",
+                CW_STUCK_KEY_TIMEOUT.as_secs_f32()
+            );
+            connected.cw_stuck_key_lockout = true;
+        }
+    } else {
+        connected.cw_ptt_continuous_since = None;
+        connected.cw_stuck_key_lockout = false;
+    }
+    // See RadioSession::cw_mode_active's doc comment -- the
+    // radio's own internal CW keyer only actually keys
+    // anything once its own paddle contacts close, but this
+    // gates whether it's armed to respond at all. Forced
+    // off during a stuck-key lockout regardless of the mode
+    // selector -- de-arming is the only lever this app has
+    // over the radio's internal keyer once it's armed, so
+    // this is what actually makes the radio's own FPGA drop
+    // PTT on its own.
+    let cw_mode_now = cw_mode_selected && !connected.cw_stuck_key_lockout;
+    connected.session.cw_mode_active.store(cw_mode_now, std::sync::atomic::Ordering::Relaxed);
+    // CW break-in: mirror the radio's own real-time keyed/
+    // PTT status (session.cw_ptt_active) directly into
+    // session.mox, so the app's own UI/TX-audio-muting/etc.
+    // reflect reality when the operator keys via the
+    // radio's own physical paddle without ever touching the
+    // on-screen MOX button. A plain mirror, not a separate
+    // software hang-timer -- session.cw_ptt_active already
+    // reflects the radio's OWN Break-in Delay/hang-time
+    // decision (see that field's doc comment: this used to
+    // read raw paddle-contact bits and run its own hang-
+    // timer here instead, which both mistimed Iambic
+    // elements and duplicated logic the hardware already
+    // gets right). Only ever RAISES mox when nothing else
+    // already holds it, and only ever LOWERS it when this
+    // logic (cw_break_in_active) was the one that raised
+    // it -- so it never stomps on a manual PTT source
+    // (on-screen MOX button, spacebar, Tune, Two-Tone,
+    // rigctl/TCI/CAT PTT). See ConnectedState::
+    // cw_break_in_active's doc comment for the full design.
+    // Deliberately NOT gated by tx_frequency_allowed, unlike
+    // every other set_mox(true) call site in this file: by
+    // the time this runs, `radio_keyed` already reflects the
+    // radio's OWN FPGA having physically keyed the
+    // transmitter (a real paddle/key wired directly into the
+    // radio's hardware KEY jack, break-in keying entirely
+    // independent of any host software) -- the RF is already
+    // on the air regardless of what this app does. This is
+    // pure UI/state mirroring after the fact, not a PTT
+    // decision this software makes, so there is nothing here
+    // for a software out-of-band lockout to actually
+    // prevent. A physical key/paddle bypasses this app's own
+    // TX-frequency safety check entirely -- see
+    // tx_frequency_allowed's own doc comment.
+    if cw_mode_now {
+        if radio_keyed {
+            if !connected.session.mox_active() {
+                connected.session.set_mox(true);
+                connected.cw_break_in_active = true;
+            }
+        } else if connected.cw_break_in_active {
+            // force_mox_off, not set_mox(false) -- CW
+            // break-in has its own per-element hang time
+            // already tuned for this; see that method's
+            // own doc comment for why a generic PTT tail
+            // delay would actively break CW here, not
+            // just be redundant.
+            connected.session.force_mox_off();
+            connected.cw_break_in_active = false;
+        }
+    } else if connected.cw_break_in_active {
+        // Left CW mode (or a stuck-key lockout just
+        // engaged) while break-in still held mox up --
+        // nothing left to hang onto, drop it immediately
+        // (force_mox_off -- see its own doc comment).
+        connected.session.force_mox_off();
+        connected.cw_break_in_active = false;
+    }
+    // The radio's PTT input (a footswitch, the mic's PTT button)
+    // outside CW: it keys and unkeys MOX on its edges, as
+    // piHPSDR (new_protocol.c, radio_ptt). REAL REPORT (G2):
+    // the footswitch did nothing in SSB -- the bit was only
+    // read in CW, for break-in above. Releasing it only unkeys
+    // what it keyed, so it can't end a MOX from the button,
+    // spacebar, Tune or CAT/TCI.
+    // Release is honoured in any mode, in case the mode went
+    // to CW while it was held.
+    if radio_keyed != connected.radio_ptt_was {
+        if radio_keyed {
+            if !cw_mode_now
+                && !connected.session.mox_active()
+                && connected.tx_enabled
+                && connected.tx_handle.is_some()
+                && tx_frequency_allowed(
+                    connected.session.tx_frequency_hz.load(Ordering::Relaxed),
+                    connected.allow_out_of_band_tx.load(Ordering::Relaxed),
+                )
+            {
+                connected.session.set_mox(true);
+                connected.radio_ptt_mox = true;
+            }
+        } else if connected.radio_ptt_mox {
+            connected.session.set_mox(false);
+            connected.radio_ptt_mox = false;
+        }
+    }
+    // MOX ended some other way (the button, a mode change to
+    // CW...): the PTT input no longer owns it.
+    if connected.radio_ptt_mox && !connected.session.mox_active() {
+        connected.radio_ptt_mox = false;
+    }
+    connected.radio_ptt_was = radio_keyed;
+    // A stale true must never survive mox dropping for some
+    // OTHER reason (manual PTT toggle, Tune ending, a
+    // disconnect, etc.) -- otherwise a later, unrelated
+    // manual PTT press could get silently cut short by this
+    // logic mistakenly believing it owns the mirror.
+    if connected.cw_break_in_active && !connected.session.mox_active() {
+        connected.cw_break_in_active = false;
+    }
+    let current_width = connected.spectrum.width_hz();
+    // Reused by resolve_tune (clamping a CTUN target so the
+    // passband stays fully on-screen) and by the passband
+    // overlay drawn below -- computed once here rather than
+    // separately in both places.
+    let passband = spectrum::passband_for(current_mode, current_width);
+
+    {
+        let mut web_tci_addr = connected.web_tci_addr.lock().unwrap();
+        if *web_tci_addr != connected.tci_addr {
+            *web_tci_addr = connected.tci_addr.clone();
+        }
+    }
+    // Powered off: CAT, MIDI and the remote servers key `mox`
+    // themselves, not through RadioSession::set_mox; drop it.
+    // Nothing reaches the radio while off anyway.
+    if !connected.session.is_powered() && connected.session.mox_active() {
+        connected.session.force_mox_off();
+        connected.ptt_held = false;
+    }
+    // Remote clients: keep their band list current, and apply a
+    // band one of them has asked for, as its button here would.
+    if connected.tci_server.is_some() {
+        let bands = visible_bands(connected);
+        let request = connected.tci_server.as_ref().and_then(|s| {
+            s.set_bands(bands);
+            s.take_band_request()
+        });
+        if let Some(name) = request {
+            select_band_by_name(connected, &name);
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        // The transmitter, for their hpsdr_tx: the power setting
+        // and the meter's own smoothed power and SWR. And a
+        // power setting one of them has asked for, applied as
+        // the TX Power slider here does.
+        let (forward_w, _, swr) = if connected.session.mox_active() {
+            power_watts_and_swr(
+                connected.smoothed_fwd_power as u32,
+                connected.smoothed_rev_power as u32,
+                connected.device.board,
+            )
+        } else {
+            (0.0, 0.0, 1.0)
+        };
+        let info = remote::TxInfo {
+            // No TxHandle on a receive-only radio.
+            available: connected.tx_enabled && connected.tx_handle.is_some(),
+            remote_allowed: connected.web_allow_tx,
+            power_w: connected.session.tx_power_watts.load(Ordering::Relaxed),
+            max_power_w: connected.max_tx_power_watts,
+            forward_w,
+            swr,
+            cw_sending: connected.cw_text_sending,
+            cw_speed_wpm: connected.session.cw_keyer.speed_wpm.load(Ordering::Relaxed),
+            tune: connected.tune_active,
+            tune_power_percent: connected.tune_power_percent,
+            split: connected.split,
+            tx_on_vfo_b: tx_on_vfo_b(connected),
+            monitor: connected.tx_monitor_on,
+            monitor_volume: connected.tx_monitor_volume,
+            rx_att: rx_att_info(connected),
+            tx_filter: {
+                let (low, high) = spectrum::tx_passband_for(
+                    connected.spectrum.mode(),
+                    connected.spectrum.width_hz(),
+                    connected.tx_filter.edges(),
+                );
+                (low.round() as i32, high.round() as i32)
+            },
+            vfo_a_lock: connected.vfo_a_lock,
+            vfo_b_lock: connected.vfo_b_lock,
+            vfo_sync: connected.vfo_sync,
+            power_off: !connected.session.is_powered(),
+            mic_db: match &connected.tx_handle {
+                Some(tx) if connected.session.mox_active() => tx.display.lock().unwrap().mic_pk as f32,
+                _ => -200.0,
+            },
+        };
+        // TCI's receiver 1 -- the first extra receiver, as
+        // Thetis's RX2 (see tci::Rx2Share): what clients asked
+        // of it, applied as its own window would, and its state
+        // for them.
+        let rx2_requests = connected.tci_server.as_ref().map(|s| s.take_rx2_requests());
+        // rx_enable:1 -- open an extra receiver, as Add Receiver
+        // does, or close it, as its window's close button does.
+        // An open one is opened, a closed one closed, only if
+        // there isn't / is one; with no receiver free it stays
+        // closed, and clients are told so.
+        match rx2_requests.as_ref().and_then(|r| r.enable) {
+            Some(true) if connected.extra_receivers.is_empty() => {
+                add_extra_receiver(connected);
+            }
+            Some(false) => {
+                if let Some(rx) =
+                    connected.extra_receivers.iter().min_by_key(|rx| rx.lock().unwrap().ddc_index)
+                {
+                    let mut rx = rx.lock().unwrap();
+                    rx.open = false;
+                    rx.settings_dirty.store(true, Ordering::Relaxed);
+                }
+            }
+            _ => {}
+        }
+        if let Some(s) = connected.tci_server.as_ref() {
+            let first = connected
+                .extra_receivers
+                .iter()
+                .filter(|rx| rx.lock().unwrap().open)
+                .min_by_key(|rx| rx.lock().unwrap().ddc_index)
+                .cloned();
+            match first {
+                Some(rx) => {
+                    let mut rx = rx.lock().unwrap();
+                    if apply_tci_rx2_requests(&mut rx, rx2_requests.unwrap_or_default()) {
+                        // Its window applies RIT and CTUN to the DSP
+                        // when it draws: draw it now.
+                        ctx.request_repaint_of(egui::ViewportId::from_hash_of((
+                            "extra_receiver",
+                            rx.ddc_index,
+                        )));
+                    }
+                    let ddc_hz = rx.frequency_hz.load(Ordering::Relaxed) as u64;
+                    let state = tci::Rx2State {
+                        sample_rate_hz: rx.sample_rate_hz.load(Ordering::Relaxed),
+                        frequency_hz: if rx.ctun { rx.ctun_frequency_hz as u64 } else { ddc_hz },
+                        dds_hz: ddc_hz,
+                        vfo_b_hz: rx.vfo_b_frequency_hz as u64,
+                        rit_enabled: rx.rit_enabled,
+                        rit_offset_hz: rx.rit_offset_hz.round() as i32,
+                        ctun: rx.ctun,
+                    };
+                    let taps = tci::Rx2Taps {
+                        demod_params: rx.spectrum.demod_params_handle(),
+                        audio: Arc::clone(&rx.spectrum.tci_audio_out),
+                        iq: Arc::clone(&rx.spectrum.iq_out),
+                        display: Arc::clone(&rx.spectrum.display),
+                    };
+                    s.set_rx2(Some((taps, state)));
+                }
+                None => s.set_rx2(None),
+            }
+        }
+        let tx_profiles = remote::TxProfiles {
+            names: connected.tx_profiles.iter().map(|p| p.name.clone()).collect(),
+            current: connected
+                .tx_profile
+                .clone()
+                .filter(|n| connected.tx_profiles.iter().any(|p| &p.name == n))
+                .unwrap_or_default(),
+        };
+        let power_request = connected.tci_server.as_ref().and_then(|s| {
+            s.set_tx_info(info);
+            s.set_tx_profiles(tx_profiles);
+            s.take_power_request()
+        });
+        // CW text from TCI clients (cw_macros): into the same
+        // queue as CAT's KY, so it's sent -- and the radio
+        // unkeyed after -- by the same code further down (see
+        // cw_remote_pending). The speed is the CW tab's own.
+        let cw = connected.tci_server.as_ref().map(|s| {
+            s.set_cw_messages(&connected.cw_text_messages);
+            s.set_paddle_keys(connected.cw_paddle_keys);
+            s.take_cw()
+        });
+        if let Some(cw) = cw {
+            if let Some(wpm) = cw.speed_wpm {
+                connected.session.cw_keyer.speed_wpm.store(wpm, Ordering::Relaxed);
+                connected.settings_dirty.store(true, Ordering::Relaxed);
+            }
+            if cw.stop {
+                connected.cw_remote_stop.store(true, Ordering::Relaxed);
+            }
+            if !cw.text.is_empty() && connected.tx_enabled {
+                connected.cw_remote_pending.lock().unwrap().extend(cw.text);
+            }
+        }
+        // A client's filter width (TCI's rx_filter_band, the web
+        // client's filter control): the TX filter follows, and
+        // it's remembered for the mode, as the width control
+        // here does.
+        if connected.tci_server.as_ref().is_some_and(|s| s.take_filter_changed()) {
+            let width = connected.spectrum.width_hz();
+            if let Some(tx) = &connected.tx_handle {
+                tx.set_width_hz(width);
+            }
+            connected.width_memory.insert(connected.spectrum.mode().label().to_string(), width);
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        // TCI's tune and tune_drive, as the TUNE button and
+        // Settings -> TX -> Tune Power.
+        let control = connected.tci_server.as_ref().map(|s| s.take_control()).unwrap_or_default();
+        if let Some(percent) = control.tune_power_percent {
+            connected.tune_power_percent = percent.min(100);
+            if connected.tune_active {
+                let base = connected
+                    .pre_tune_power_watts
+                    .unwrap_or_else(|| connected.session.tx_power_watts.load(Ordering::Relaxed));
+                let watts = tune_power_level(connected, base);
+                connected.session.tx_power_watts.store(watts, Ordering::Relaxed);
+            }
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        // split_enable, as the Split button (Duplex goes with it
+        // when Split goes off).
+        if let Some(on) = control.split {
+            connected.split = on;
+            connected.duplex &= on;
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        // vfo_swap_ex, rx_step_att_ex and mon_enable, as A<>B,
+        // the RX Attenuation slider and Monitor TX Audio.
+        if control.vfo_swap {
+            swap_vfos(connected, freq_hz, sample_rate, passband);
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        if let Some(db) = control.rx_att_db {
+            if set_rx_att_db(connected, db) {
+                connected.settings_dirty.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Some(on) = control.monitor {
+            set_tx_monitor(connected, on);
+        }
+        if let Some(volume) = control.monitor_volume {
+            set_tx_monitor_volume(connected, volume);
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        // tx_profile_ex and tx_filter_band_ex, as Settings ->
+        // TX -> TX Profile and TX Filter. A profile that isn't
+        // there is ignored, as Thetis does.
+        if let Some(name) = &control.tx_profile {
+            if let Some(profile) = connected.tx_profiles.iter().find(|p| &p.name == name).cloned() {
+                apply_tx_profile(connected, &profile);
+                connected.settings_dirty.store(true, Ordering::Relaxed);
+            }
+        }
+        // lock / vfo_lock and vfo_sync_ex, as the Lock and Sync
+        // buttons (a lock turns Sync off next frame).
+        if let Some(on) = control.vfo_a_lock {
+            connected.vfo_a_lock = on;
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        if let Some(on) = control.vfo_b_lock {
+            connected.vfo_b_lock = on;
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        if let Some(on) = control.vfo_sync {
+            set_vfo_sync(connected, on);
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        if let Some(on) = control.power {
+            set_power(connected, on);
+        }
+        if let Some((low, high)) = control.tx_filter {
+            connected.tx_filter.set_passband(low, high);
+            if let Some(tx) = &connected.tx_handle {
+                tx.set_filter(connected.tx_filter.edges());
+            }
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        if let Some(on) = control.tune {
+            if on != connected.tune_active && (connected.tx_enabled || !on) {
+                toggle_tune(connected);
+            }
+        }
+        if let Some(watts) = power_request.filter(|_| connected.tx_enabled) {
+            connected
+                .session
+                .tx_power_watts
+                .store(watts.min(connected.max_tx_power_watts), Ordering::Relaxed);
+            if connected.tune_active || connected.two_tone_active {
+                connected.pre_tune_power_watts = None;
+            }
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // CAT's PC (TCP and serial ports alike): the maximum it's a
+    // percentage of, and a setting a client has asked for,
+    // applied as TCI's drive is above.
+    {
+        let can_transmit = connected.tx_enabled && connected.tx_handle.is_some();
+        let max = if can_transmit { connected.max_tx_power_watts } else { 0 };
+        connected.cat_power.max_watts.store(max, Ordering::Relaxed);
+        if let Some(watts) = connected.cat_power.take_request().filter(|_| can_transmit) {
+            connected.session.tx_power_watts.store(watts.min(max), Ordering::Relaxed);
+            if connected.tune_active || connected.two_tone_active {
+                connected.pre_tune_power_watts = None;
+            }
+            connected.settings_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // See RadioSession::requested_frequency_hz's doc comment.
+    // A network client (rigctl/CAT/TCI) requesting a new
+    // frequency lands here, not directly on the hardware --
+    // reconcile it exactly like any other frequency change
+    // that needs to respect CTUN (same resolve_tune call the
+    // scroll-tune/VFO-B-button handlers use).
+    //
+    // VFO Sync's request (VFO B was tuned) goes the same way.
+    // With VFO A locked, neither is applied -- clients then
+    // hear the frequency it stayed on.
+    let network_request = connected
+        .session
+        .requested_frequency_hz
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let network_request = (network_request != connected.last_requested_frequency_hz).then(|| {
+        connected.last_requested_frequency_hz = network_request;
+        network_request
+    });
+    let sync_request = connected.vfo_sync_a_request.take();
+    let request = network_request.or(sync_request);
+    if let Some(requested_freq_hz) = request.filter(|_| !connected.vfo_a_lock) {
+        // requested_freq_hz is whatever a network client wrote
+        // (RF/displayed space -- CAT/rigctl/TCI never see IF),
+        // so convert back to real hardware IF before handing
+        // it to resolve_tune, which operates purely in IF
+        // space. Ordinary (non-XVTR) frequencies see offset 0
+        // and are unaffected.
+        // Also explicitly (re)derives active_xvtr from this
+        // RF-space request -- see its doc comment: unlike
+        // inferring from the real IF, a request in RF space is
+        // unambiguous, so this is a case where auto-SETTING it
+        // (not just auto-clearing) is correct.
+        //
+        // A request no transverter covers and the radio can't
+        // tune itself -- just past the edge of the transverter
+        // in use, say -- stays on that transverter, at the edge
+        // of its range, and with none in use is ignored. REAL
+        // REPORT (2026-11-07, hpsdr-remote on QO-100 with a
+        // Pluto): it was taken as an IF frequency instead,
+        // clamped to u32::MAX, and the radio sat at 4294.888 MHz.
+        let target: Option<(Option<String>, i64, u64)> =
+            match xvtr_for_rf_freq(&connected.xvtrs, requested_freq_hz) {
+                Some(x) => Some((Some(x.name.clone()), xvtr_rf_offset(x), requested_freq_hz)),
+                None if (connected.device.frequency_min..=connected.device.frequency_max)
+                    .contains(&requested_freq_hz) =>
+                {
+                    Some((None, 0, requested_freq_hz))
+                }
+                None => connected
+                    .active_xvtr
+                    .as_deref()
+                    .and_then(|name| connected.xvtrs.iter().find(|x| x.name == name))
+                    .map(|x| {
+                        let rf = requested_freq_hz.clamp(x.frequency_min_hz, x.frequency_max_hz);
+                        (Some(x.name.clone()), xvtr_rf_offset(x), rf)
+                    }),
+            };
+        if let Some((requested_xvtr, requested_offset_hz, requested_rf_hz)) = target {
+            connected.active_xvtr = requested_xvtr;
+            let requested_if_hz =
+                (requested_rf_hz as i64 - requested_offset_hz).clamp(0, u32::MAX as i64) as u32;
+            let (effective_freq, retune) =
+                resolve_tune(connected.ctun, freq_hz, sample_rate, passband, requested_if_hz);
+            if let Some(lo) = retune {
+                connected.session.set_frequency(lo);
+            } else if effective_freq != requested_if_hz {
+                // CTUN on, and the request is outside what it can
+                // reach in the current span: a jump (a band change),
+                // so retune the hardware there, as the band buttons
+                // do, rather than clamping it to the span's edge.
+                // REAL REPORT (2026-11-07, hpsdr-remote over TCI):
+                // a band button's new frequency showed for a moment,
+                // then the next status update put it back.
+                connected.session.set_frequency(requested_if_hz);
+                connected.ctun_frequency_hz = requested_if_hz;
+            } else {
+                connected.ctun_frequency_hz = effective_freq;
+            }
+        }
+        // settings_changed isn't declared yet at this point in
+        // the frame -- settings_dirty is the established
+        // mechanism for marking a save needed from outside its
+        // scope (see e.g. the rigctl/TCI/CAT Start buttons'
+        // own use of it).
+        connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // RIT/XIT: see RadioSession::rit_enabled's doc comment --
+    // a single shared atomic per value, written directly by
+    // whichever side changes it (this app's own UI below, or
+    // rigctl/CAT/TCI's set commands), with no CTUN-style
+    // reconciliation needed. This just catches an externally
+    // (network-)driven change and mirrors it into local state
+    // for rendering/persistence -- a UI-driven change writes
+    // both sides together at its own call site below, so it
+    // never shows up here as a "change" (already equal by the
+    // time this runs next frame).
+    let net_rit_enabled = connected.session.rit_enabled.load(std::sync::atomic::Ordering::Relaxed);
+    let net_rit_offset_hz =
+        connected.session.rit_offset_hz.load(std::sync::atomic::Ordering::Relaxed) as f64;
+    if net_rit_enabled != connected.rit_enabled || net_rit_offset_hz != connected.rit_offset_hz {
+        connected.rit_enabled = net_rit_enabled;
+        connected.rit_offset_hz = net_rit_offset_hz;
+        connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let net_xit_enabled = connected.session.xit_enabled.load(std::sync::atomic::Ordering::Relaxed);
+    let net_xit_offset_hz =
+        connected.session.xit_offset_hz.load(std::sync::atomic::Ordering::Relaxed) as f64;
+    if net_xit_enabled != connected.xit_enabled || net_xit_offset_hz != connected.xit_offset_hz {
+        connected.xit_enabled = net_xit_enabled;
+        connected.xit_offset_hz = net_xit_offset_hz;
+        connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // A radio that can't transmit is never left keyed, however
+    // MOX was set: CAT, TCI, a serial PTT line, a MIDI CW key
+    // (see cannot_transmit). MIDI/controller MOX and Tune are
+    // refused before they get this far.
+    if cannot_transmit(connected) && connected.session.mox_active() {
+        connected.session.force_mox_off();
+    }
+
+    // MIDI control surface: drain whatever arrived on the
+    // worker thread's queue since last frame (see
+    // midi::MidiWorker's own doc comment for why that thread
+    // only parses bytes and queues them, rather than matching/
+    // dispatching itself). While Settings -> MIDI's Learn
+    // button is active, the first event is captured for the
+    // binding-editor form instead of being dispatched --
+    // piHPSDR's own "MIDI Configure" behavior.
+    // The MIDI thread acts on a CW key itself (midi::MidiCwKey):
+    // tell it which controls are CW keys, and whether it may key.
+    connected.midi.cw_key.set_bindings(&connected.midi_bindings);
+    connected.midi.cw_key.set_tx_available(connected.tx_enabled && connected.tx_handle.is_some());
+    connected.midi.cw_key.set_tx_busy(
+        connected.tune_active || connected.two_tone_active || connected.cw_text_sending,
+    );
+    loop {
+        let ev = {
+            let mut events = connected.midi.events.lock().unwrap();
+            events.pop_front()
+        };
+        let Some(ev) = ev else { break };
+        if connected.midi_learn.listening {
+            connected.midi_learn.listening = false;
+            connected.midi_learn.captured = Some(ev);
+            break;
+        }
+        dispatch_midi_event(connected, ev, freq_hz, sample_rate, passband);
+    }
+    // A front-panel controller's knobs and buttons, through the
+    // same actions.
+    let controller_events = connected.controller.as_ref().map(|c| c.poll()).unwrap_or_default();
+    for ev in controller_events {
+        dispatch_controller_event(connected, ev, freq_hz, sample_rate, passband);
+    }
+    update_g2_panel_leds(connected);
+    update_radio_monitor(connected);
+    midi_feedback(connected);
+
+    if track_gain_per_mode(&connected.spectrum, &mut connected.gain_memory, &mut connected.gain_mode) {
+        connected.settings_dirty.store(true, Ordering::Relaxed);
+    }
+    if track_step_per_mode(
+        connected.spectrum.mode(),
+        &mut connected.vfo_step_hz,
+        &mut connected.step_memory,
+        &mut connected.step_mode,
+    ) {
+        connected.settings_dirty.store(true, Ordering::Relaxed);
+    }
+    let current_gain = connected.spectrum.gain();
+    let current_agc = connected.spectrum.agc();
+    let agc_params = connected.spectrum.agc_params();
+
+    // QO-100 beacon monitor and LNB lock -- before the CTUN
+    // offset below, since the lock can move the CTUN
+    // listening frequency.
+    connected.spectrum.set_psk_beacon_offset(beacon_iq_offset_hz(connected));
+    apply_lnb_correction(connected);
+
+    // CTUN: keep the analyzer thread's copy of the LO
+    // frequency and shift offset in sync every frame,
+    // regardless of whether either changed this frame --
+    // cheap (a mutex lock), and means a SpectrumHandle
+    // recreated elsewhere (e.g. change_sample_rate) picks up
+    // the right state on its very next frame rather than
+    // needing its own special-cased resync.
+    let ctun_offset_hz = if connected.ctun {
+        connected.ctun_frequency_hz as f64 - freq_hz as f64
+    } else {
+        0.0
+    };
+    // RIT ("Receiver Incremental Tuning"): summed into the
+    // same WDSP RXA shift CTUN uses (WDSP has one shift
+    // register -- see ConnectedState::rit_enabled's doc
+    // comment) but deliberately NOT folded into
+    // ctun_offset_hz itself, which drives the visible dial
+    // line/passband overlay/zoom centering below -- RIT is
+    // meant to nudge only what's actually demodulated, never
+    // the displayed/logged frequency, matching standard rig
+    // convention.
+    let rit_offset_hz = if connected.rit_enabled { connected.rit_offset_hz } else { 0.0 };
+    connected
+        .spectrum
+        .set_ctun(connected.ctun || connected.rit_enabled, ctun_offset_hz + rit_offset_hz);
+    connected.spectrum.set_cw_decode_enabled(connected.cw_decode_enabled);
+    connected.spectrum.set_duplex(connected.duplex);
+    // Zoom should keep the CTUN'd listen frequency (where the
+    // filter/passband actually is) centered, not the parked
+    // hardware LO -- otherwise the filter drifts toward one
+    // edge of the zoomed view instead of staying put. WDSP's
+    // own fscLin/fscHin clipping (inside set_zoom_pan) only
+    // ever sees whatever pan value we hand it here, so the
+    // CTUN adjustment has to happen before this call, not just
+    // in the axis-label math further down.
+    let rx_half_span_hz = sample_rate as f64 / 2.0;
+    let rx_max_pan_hz = rx_half_span_hz - rx_half_span_hz / connected.spectrum_zoom as f64;
+    let rx_pan_offset_hz = (ctun_offset_hz + connected.spectrum_pan as f64 * rx_max_pan_hz)
+        .clamp(-rx_max_pan_hz, rx_max_pan_hz);
+    let rx_effective_pan =
+        if rx_max_pan_hz > 0.0 { (rx_pan_offset_hz / rx_max_pan_hz) as f32 } else { 0.0 };
+    connected.spectrum.set_zoom_pan(connected.spectrum_zoom, rx_effective_pan);
+    if connected.device.board == Boards::Pluto {
+        connected.spectrum.set_rf_gain_offset_db(pluto_rf_gain_offset_db(
+            connected.session.rx_attenuation.load(Ordering::Relaxed),
+            connected.session.frequency_hz.load(Ordering::Relaxed),
+        ));
+    }
+    // TX has no CTUN concept -- tx_spectrum's own generated IQ
+    // is always centered on the real TX carrier (see the "force
+    // ctun_offset_hz to 0 while transmitting" passband-overlay
+    // logic below) -- so it zooms around the plain slider Pan.
+    // Duplex: the main panel stays on RX, and tx_spectrum only
+    // feeds the inset, zoomed to the TX filter plus a margin
+    // (tx_inset_shown_hz, for draw_tx_spectrum_inset).
+    let tx_spectrum_rate = if connected.device.protocol == 2 { 192_000.0 } else { 48_000.0 };
+    // The TX filter's own passband (Settings -> TX -> TX Filter).
+    let tx_passband = spectrum::tx_passband_for(current_mode, current_width, connected.tx_filter.edges());
+    let tx_inset_filter_hz = tx_inset_filter(current_mode, tx_passband);
+    let tx_inset_shown_hz = if connected.duplex {
+        let (zoom, pan, shown) = tx_inset_zoom_pan(tx_inset_window(tx_inset_filter_hz), tx_spectrum_rate);
+        connected.tx_spectrum.set_zoom_pan(zoom, pan);
+        shown
+    } else {
+        connected.tx_spectrum.set_zoom_pan(connected.spectrum_zoom, connected.spectrum_pan);
+        (0.0, 0.0)
+    };
+    let dial_freq_hz = if connected.ctun { connected.ctun_frequency_hz } else { freq_hz };
+    // Active transverter (if any) -- see
+    // ConnectedState::active_xvtr's doc comment: EXPLICIT
+    // state (set by band-button clicks / external RF-space
+    // frequency requests below), not re-derived from
+    // dial_freq_hz alone, since a transverter's IF range
+    // typically overlaps an ordinary HF band's range and
+    // frequency-only inference can't tell them apart. Auto-
+    // cleared here (not auto-set) if the real IF has drifted
+    // outside the active slot's own IF range -- e.g. scrolled
+    // away -- so this can't get stuck showing a stale
+    // transverter label. Computed into owned values (not a
+    // borrow of connected.xvtrs) so it doesn't conflict with
+    // connected being mutated further down this same frame.
+    if let Some(name) = &connected.active_xvtr {
+        let still_in_range = connected.xvtrs.iter().any(|x| {
+            if &x.name != name {
+                return false;
+            }
+            let offset = xvtr_rf_offset(x);
+            let if_low = x.frequency_min_hz as i64 - offset;
+            let if_high = x.frequency_max_hz as i64 - offset;
+            let f = dial_freq_hz as i64;
+            f >= if_low && f <= if_high
+        });
+        if !still_in_range {
+            connected.active_xvtr = None;
+        }
+    }
+    let (xvtr_rf_offset_hz, xvtr_disable_pa, active_xvtr_name): (i64, bool, Option<String>) =
+        match connected.active_xvtr.as_deref().and_then(|name| connected.xvtrs.iter().find(|x| x.name == name)) {
+            Some(x) => (xvtr_rf_offset(x), x.disable_pa, Some(x.name.clone())),
+            None => (0, false, None),
+        };
+    let displayed_freq_hz = (dial_freq_hz as i64 + xvtr_rf_offset_hz).max(0) as u64;
+    // As RF, so the manual notches (RF frequencies) land
+    // right on a transverter band -- see
+    // DemodParams::lo_frequency_hz.
+    connected.spectrum.set_lo_frequency_hz((freq_hz as i64 + xvtr_rf_offset_hz) as f64);
+    // VFO B's own transverter -- same auto-clear as VFO A's
+    // just above if VFO B has been scrolled out of its range.
+    if let Some(x) = vfo_b_xvtr(connected) {
+        let offset = xvtr_rf_offset(x);
+        let f = connected.vfo_b_frequency_hz as i64;
+        if f < x.frequency_min_hz as i64 - offset || f > x.frequency_max_hz as i64 - offset {
+            connected.vfo_b_xvtr = None;
+        }
+    }
+    let vfo_b_rf_offset_hz = vfo_b_rf_offset(connected);
+    // Transmitting on VFO B (Split/Duplex): its transverter, not
+    // VFO A's, decides the TX RF frequency, PA disable and TX
+    // OC/antenna band (below).
+    let tx_on_b = tx_on_vfo_b(connected);
+    let tx_xvtr_disable_pa =
+        if tx_on_b { vfo_b_xvtr(connected).is_some_and(|x| x.disable_pa) } else { xvtr_disable_pa };
+    connected
+        .session
+        .disable_pa
+        .store(tx_xvtr_disable_pa, std::sync::atomic::Ordering::Relaxed);
+    // See RadioSession::mute_local_audio_for_tci's doc comment
+    // -- recomputed every frame (not just when the checkbox or
+    // TCI Start/Stop are clicked) so it stays correct even
+    // while Settings -> Network isn't the visible tab.
+    // Only while a client is actually connected, not merely
+    // while the server is listening.
+    connected.session.mute_local_audio_for_tci.store(
+        connected.mute_local_audio_during_tci
+            && connected.tci_server.as_ref().is_some_and(|s| s.is_connected()),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    // Open Collector outputs -- see OcMask's doc comment.
+    // Same band resolution as xvtr_disable_pa just above
+    // (active_xvtr_name if a transverter's active, otherwise
+    // the real hardware LO's own band -- freq_hz, not
+    // dial_freq_hz, matching pa_gain_db's identical
+    // real-RF-path reasoning just above in this same frame).
+    // ROOT CAUSE FIX for a real report ("we should be able to
+    // bypass the filters" while on Gen): this used to fall
+    // back to "" (no legitimate band is ever named that),
+    // which silently forced OC-outputs-all-off/antenna-ANT1
+    // whenever tuned to Gen, with no way to configure it --
+    // oc_settings.get("")/antenna_settings.get("") could
+    // never hit, `unwrap_or_default()` always won. "Gen" is
+    // the same fallback the band-button row and the per-band
+    // OC/Antenna settings table itself already use (see
+    // gen_band's own doc comment) -- matching it here makes
+    // "Gen" a normal, configurable band name in
+    // oc_settings/antenna_settings too, so an operator can
+    // set up its own OC/antenna routing (e.g. a wideband/
+    // bypass port) exactly like any real band.
+    let current_band_name: &str = match active_xvtr_name.as_deref() {
+        Some(name) => name,
+        None => band_for_frequency(freq_hz).map(|b| b.name).unwrap_or("Gen"),
+    };
+    if track_sat_vfo_b(connected, displayed_freq_hz, current_band_name) {
+        connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if track_vfo_sync(connected, displayed_freq_hz, dial_freq_hz) {
+        connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    // TX on VFO B: its transverter's (or IF's) band for the TX
+    // OC outputs and TX antenna -- same resolution as
+    // current_band_name.
+    let tx_band_name: String = if tx_on_b {
+        match vfo_b_xvtr(connected) {
+            Some(x) => x.name.clone(),
+            None => band_for_frequency(connected.vfo_b_frequency_hz).map(|b| b.name).unwrap_or("Gen").to_string(),
+        }
+    } else {
+        current_band_name.to_string()
+    };
+    let oc = connected.oc_settings.get(current_band_name).copied().unwrap_or_default();
+    let oc_tx = connected.oc_settings.get(tx_band_name.as_str()).copied().unwrap_or_default().tx;
+    let oc_tx_resolved = if connected.tune_active { oc_tx | connected.oc_tune } else { oc_tx };
+    connected.session.oc_rx.store(oc.rx, std::sync::atomic::Ordering::Relaxed);
+    connected.session.oc_tx.store(oc_tx_resolved, std::sync::atomic::Ordering::Relaxed);
+    // RX/TX antenna -- see AntennaMask's doc comment. Same
+    // per-band resolution as OC just above.
+    let ant = connected.antenna_settings.get(current_band_name).copied().unwrap_or_default();
+    let tx_ant = connected.antenna_settings.get(tx_band_name.as_str()).copied().unwrap_or_default().tx;
+    connected.session.rx_antenna.store(ant.rx, std::sync::atomic::Ordering::Relaxed);
+    connected.session.tx_antenna.store(tx_ant, std::sync::atomic::Ordering::Relaxed);
+    // See RadioSession::rx_frequency_hz's doc comment -- kept
+    // in sync every frame here so rigctl/TCI/CAT report the
+    // CTUN'd listen frequency, not the parked hardware LO --
+    // and, if a transverter is active, the real RF frequency
+    // rather than the radio's own IF.
+    connected.session.rx_frequency_hz.store(displayed_freq_hz, std::sync::atomic::Ordering::Relaxed);
+    connected.session.rx_rf_offset_hz.store(xvtr_rf_offset_hz, std::sync::atomic::Ordering::Relaxed);
+    // VFO B for TCI -- see radio::VfoBShared. A requested
+    // frequency is applied like a VFO-B keypad entry: RF
+    // space, picking the transverter whose range covers it.
+    let vfo_b_request = connected.session.vfo_b.requested_hz.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if vfo_b_request != 0 && !connected.vfo_b_lock {
+        let xvtr = xvtr_for_rf_freq(&connected.xvtrs, vfo_b_request);
+        let offset = xvtr.map(xvtr_rf_offset).unwrap_or(0);
+        connected.vfo_b_xvtr = xvtr.map(|x| x.name.clone());
+        connected.vfo_b_frequency_hz = (vfo_b_request as i64 - offset)
+            .clamp(connected.device.frequency_min as i64, connected.device.frequency_max as i64)
+            as u32;
+        connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    connected.session.vfo_b.frequency_hz.store(
+        (connected.vfo_b_frequency_hz as i64 + vfo_b_rf_offset(connected)).max(0) as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    // See RadioSession::tx_frequency_hz's doc comment --
+    // kept in sync every frame here (same "cheap, no call
+    // site can forget it" reasoning as ctun_offset_hz just
+    // above) so PTT transmits on the right frequency
+    // regardless of which of CTUN/Split (if either) is
+    // active. Split takes priority over CTUN when both are
+    // somehow on at once -- see ConnectedState::split's doc
+    // comment for why that's the correct precedence. Duplex
+    // always transmits on VFO B too.
+    let tx_dial_freq_hz = if tx_on_b { connected.vfo_b_frequency_hz } else { dial_freq_hz };
+    let tx_rf_offset_hz = if tx_on_b { vfo_b_rf_offset_hz } else { xvtr_rf_offset_hz };
+    // XIT ("Transmitter Incremental Tuning"): nudges the real
+    // TX NCO frequency on top of whichever of Split/dial is
+    // already selected above -- see ConnectedState::
+    // xit_enabled's doc comment for why this can't be a
+    // WDSP-side shift the way RIT is (no TXA shift primitive
+    // exists in this project's WDSP bindings).
+    let xit_offset_hz = if connected.xit_enabled { connected.xit_offset_hz } else { 0.0 };
+    let tx_dial_freq_hz = (tx_dial_freq_hz as i64 + xit_offset_hz.round() as i64).max(0) as u32;
+    // FM repeater shift (issue #15): VFO A plus or minus the
+    // band's offset. Split/Duplex, which name their own TX
+    // frequency on VFO B, take precedence.
+    let repeater_shift_hz = if current_mode == spectrum::Mode::Fmn && !tx_on_b && connected.fm_shift != 0 {
+        connected.fm_shift as i64 * repeater_offset_hz(connected, displayed_freq_hz) as i64
+    } else {
+        0
+    };
+    let tx_dial_freq_hz = (tx_dial_freq_hz as i64 + repeater_shift_hz).max(0) as u32;
+    if let Some(tx) = &connected.tx_handle {
+        tx.set_ctcss_hz(if current_mode == spectrum::Mode::Fmn { connected.ctcss_hz } else { 0.0 });
+        tx.set_fm_deviation_hz(connected.fm_deviation_hz);
+    }
+    // ROOT CAUSE FIX for a real report: this project's own
+    // CW RX convention (spectrum::passband_for's Cwl/Cwu
+    // arms) puts the filter -- and therefore the signal
+    // you're actually zero-beat on -- at `dial +/- CW
+    // Pitch`, NOT at the dial frequency itself (the dial/
+    // hardware LO never moves for CW specifically; only
+    // WDSP's own audio-domain passband is offset). Without
+    // an equivalent TX-side adjustment, replying to a
+    // station you've correctly zero-beat (tuned so you
+    // hear them at your own pitch) transmitted `CW Pitch`
+    // Hz AWAY from their actual frequency, not on it --
+    // confirmed against piHPSDR's own old_protocol.c
+    // (get_tx_vfo's frequency resolution): when its
+    // equivalent "CW is NOT on the raw VFO frequency"
+    // convention is active (this project's only
+    // convention -- there's no toggle here), it applies
+    // exactly this same `freq += cw_keyer_sidetone_frequency`
+    // (CWU) / `-=` (CWL) adjustment for TX, pairing the RX
+    // offset above with a matching TX one so a zero-beat
+    // reply lands exactly on the other station's frequency.
+    // No effect on any other mode (XIT above already
+    // covers "nudge the real TX frequency independent of
+    // the dial" for those).
+    let cw_pitch_hz = spectrum::cw_pitch_hz().round() as i64;
+    let tx_dial_freq_hz = match current_mode {
+        spectrum::Mode::Cwu => (tx_dial_freq_hz as i64 + cw_pitch_hz).max(0) as u32,
+        spectrum::Mode::Cwl => (tx_dial_freq_hz as i64 - cw_pitch_hz).max(0) as u32,
+        _ => tx_dial_freq_hz,
+    };
+    connected.session.tx_frequency_hz.store(tx_dial_freq_hz, std::sync::atomic::Ordering::Relaxed);
+    // The HL2 IO board switches amplifiers/transverters on the
+    // real RF TX frequency, not the radio's IF.
+    let tx_rf_hz = (tx_dial_freq_hz as i64 + tx_rf_offset_hz).max(0) as u64;
+    connected.session.hl2_io_board.tx_rf_frequency_hz.store(tx_rf_hz, std::sync::atomic::Ordering::Relaxed);
+    // So does an amplifier following CAT (a serial port with
+    // "Report TX frequency").
+    connected.tx_rf_frequency_hz.store(tx_rf_hz, std::sync::atomic::Ordering::Relaxed);
+    // Through a transverter, the out-of-band TX check goes by
+    // its RF range -- see tx_frequency_allowed.
+    let tx_xvtr = if tx_on_b {
+        vfo_b_xvtr(connected)
+    } else {
+        connected.active_xvtr.as_deref().and_then(|name| connected.xvtrs.iter().find(|x| x.name == name))
+    };
+    TX_XVTR_STATE.store(tx_xvtr_state(tx_xvtr, tx_rf_hz), std::sync::atomic::Ordering::Relaxed);
+    FrameLogic {
+        rigctl_status, tci_status, cat_status, web_status, remote_clients, freq_hz, sample_rate, current_mode, current_width, passband, current_gain, current_agc, agc_params, ctun_offset_hz, tx_passband, tx_inset_filter_hz, tx_inset_shown_hz, dial_freq_hz, xvtr_rf_offset_hz, active_xvtr_name, displayed_freq_hz, vfo_b_rf_offset_hz, tx_on_b,
+    }
+}
+
 impl eframe::App for HpsdrApp {
     // eframe 0.35 replaced `update(&Context)` with `ui(&mut Ui)` -- see
     // https://github.com/emilk/egui/blob/main/CHANGELOG.md (0.35.0).
@@ -5959,7 +7014,7 @@ impl eframe::App for HpsdrApp {
         // The window's minimum size follows the UI scale and the waterfall,
         // see main_window_min_size.
         let waterfall = match &self.state {
-            AppState::Connected(c) => c.waterfall_enabled,
+            AppState::Connected(c) => c.state.lock().unwrap().waterfall_enabled,
             _ => true,
         };
         let min_size = main_window_min_size(zoom, waterfall, compact);
@@ -6101,7 +7156,7 @@ impl eframe::App for HpsdrApp {
                                 // always starts on, is paused now.
                                 set_power(&mut connected, false);
                             }
-                            self.state = AppState::Connected(connected);
+                            self.state = AppState::Connected(ConnectedHandle::new(connected, ui.ctx()));
                         }
                         Err(e) => self.state = AppState::Error(e),
                     }
@@ -6120,7 +7175,13 @@ impl eframe::App for HpsdrApp {
                 }
                 DiscoveryAction::None => {}
             },
-            AppState::Connected(connected) => {
+            AppState::Connected(handle) => {
+                // See ConnectedHandle. Dropped (guard, then shared) before
+                // self.state is replaced below, so the old radio is torn
+                // down before anything new connects.
+                let shared = Arc::clone(&handle.state);
+                let mut guard = shared.lock().unwrap();
+                let connected: &mut ConnectedState = &mut guard;
                 // Shown in the OS window title bar rather than as an
                 // in-UI heading -- frees up vertical space for the
                 // spectrum/waterfall, which is at a premium in the
@@ -6152,954 +7213,8 @@ impl eframe::App for HpsdrApp {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(base_title.clone()));
                     connected.window_title = base_title.clone();
                 }
-                // None = not running, Some(false) = listening/idle,
-                // Some(true) = a client is currently connected. Drives
-                // the gray/green/red status text in the main panel.
-                let rigctl_status: Option<bool> = connected.rigctl_server.as_ref().map(|s| s.is_connected());
-                let tci_status: Option<bool> = connected.tci_server.as_ref().map(|s| s.is_connected());
-                // CAT: the TCP server or any serial port; "connected"
-                // = a TCP client, or a serial port open.
-                let cat_serial_running = connected.cat_serial.iter().any(|slot| slot.running.is_some());
-                let cat_serial_open = connected
-                    .cat_serial
-                    .iter()
-                    .any(|slot| slot.running.as_ref().is_some_and(|p| p.state() == cat::SerialState::Open));
-                let cat_status: Option<bool> = match (&connected.cat_server, cat_serial_running) {
-                    (None, false) => None,
-                    (server, _) => Some(server.as_ref().is_some_and(|s| s.is_connected()) || cat_serial_open),
-                };
-                // The web client server: running, and whether a remote
-                // client is connected -- through TCI, which it uses.
-                let remote_clients = connected.tci_server.as_ref().map_or(0, |s| s.remote_clients());
-                let web_status: Option<bool> = connected.web_server.as_ref().map(|_| remote_clients > 0);
-                let freq_hz = connected
-                    .session
-                    .frequency_hz
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                // Used by both protocols -- see radio::drive_byte_for_watts.
-                // gain_db is the flat per-band base (pa_calibration,
-                // calibrated at max_tx_power_watts, i.e. 100% of the
-                // drive curve) MINUS the current commanded power's
-                // interpolated drive-linearization adjustment (0.0 for
-                // an uncalibrated band, so this is a no-op until the
-                // user actually populates a curve) -- see
-                // resolved_pa_drive_adjust_db's own doc comment for the
-                // real-hardware report this corrects.
-                let gain_db = resolved_pa_gain_db(&connected.pa_calibration, freq_hz, connected.device.board)
-                    - resolved_pa_drive_adjust_db(
-                        &connected.pa_drive_adjust,
-                        freq_hz,
-                        connected.session.tx_power_watts.load(std::sync::atomic::Ordering::Relaxed),
-                        connected.max_tx_power_watts,
-                    );
-                connected.session.pa_gain_db.store(gain_db.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                // See RadioSession::tune_active's doc comment -- P1/
-                // HermesLite2-only (harmless no-op to also store this on
-                // every other board/protocol rather than special-casing
-                // it here, same reasoning as pa_gain_db just above).
-                connected
-                    .session
-                    .tune_active
-                    .store(connected.tune_active, std::sync::atomic::Ordering::Relaxed);
-                let sample_rate = connected.sample_rate;
-                let current_mode = connected.spectrum.mode();
-                let cw_mode_selected = matches!(current_mode, spectrum::Mode::Cwl | spectrum::Mode::Cwu);
-                // Stuck-key protection -- see CW_STUCK_KEY_TIMEOUT and
-                // ConnectedState::cw_stuck_key_lockout's own doc
-                // comments. Tracked from the radio's own real-time
-                // keyed/PTT readback independent of cw_mode_selected
-                // below, so a stuck paddle is caught the same way
-                // regardless of exactly when CW mode was selected.
-                let radio_keyed = connected.session.cw_ptt_active.load(Ordering::Relaxed);
-                let contacts_closed = connected.session.cw_paddle_contacts.load(Ordering::Relaxed) != 0;
-                if contacts_closed {
-                    let since = *connected.cw_ptt_continuous_since.get_or_insert_with(Instant::now);
-                    if radio_keyed && !connected.cw_stuck_key_lockout && since.elapsed() >= CW_STUCK_KEY_TIMEOUT {
-                        eprintln!(
-                            "radio: CW paddle held continuously for over {:.0}s -- disarming the internal keyer (stuck key protection) until it's released",
-                            CW_STUCK_KEY_TIMEOUT.as_secs_f32()
-                        );
-                        connected.cw_stuck_key_lockout = true;
-                    }
-                } else {
-                    connected.cw_ptt_continuous_since = None;
-                    connected.cw_stuck_key_lockout = false;
-                }
-                // See RadioSession::cw_mode_active's doc comment -- the
-                // radio's own internal CW keyer only actually keys
-                // anything once its own paddle contacts close, but this
-                // gates whether it's armed to respond at all. Forced
-                // off during a stuck-key lockout regardless of the mode
-                // selector -- de-arming is the only lever this app has
-                // over the radio's internal keyer once it's armed, so
-                // this is what actually makes the radio's own FPGA drop
-                // PTT on its own.
-                let cw_mode_now = cw_mode_selected && !connected.cw_stuck_key_lockout;
-                connected.session.cw_mode_active.store(cw_mode_now, std::sync::atomic::Ordering::Relaxed);
-                // CW break-in: mirror the radio's own real-time keyed/
-                // PTT status (session.cw_ptt_active) directly into
-                // session.mox, so the app's own UI/TX-audio-muting/etc.
-                // reflect reality when the operator keys via the
-                // radio's own physical paddle without ever touching the
-                // on-screen MOX button. A plain mirror, not a separate
-                // software hang-timer -- session.cw_ptt_active already
-                // reflects the radio's OWN Break-in Delay/hang-time
-                // decision (see that field's doc comment: this used to
-                // read raw paddle-contact bits and run its own hang-
-                // timer here instead, which both mistimed Iambic
-                // elements and duplicated logic the hardware already
-                // gets right). Only ever RAISES mox when nothing else
-                // already holds it, and only ever LOWERS it when this
-                // logic (cw_break_in_active) was the one that raised
-                // it -- so it never stomps on a manual PTT source
-                // (on-screen MOX button, spacebar, Tune, Two-Tone,
-                // rigctl/TCI/CAT PTT). See ConnectedState::
-                // cw_break_in_active's doc comment for the full design.
-                // Deliberately NOT gated by tx_frequency_allowed, unlike
-                // every other set_mox(true) call site in this file: by
-                // the time this runs, `radio_keyed` already reflects the
-                // radio's OWN FPGA having physically keyed the
-                // transmitter (a real paddle/key wired directly into the
-                // radio's hardware KEY jack, break-in keying entirely
-                // independent of any host software) -- the RF is already
-                // on the air regardless of what this app does. This is
-                // pure UI/state mirroring after the fact, not a PTT
-                // decision this software makes, so there is nothing here
-                // for a software out-of-band lockout to actually
-                // prevent. A physical key/paddle bypasses this app's own
-                // TX-frequency safety check entirely -- see
-                // tx_frequency_allowed's own doc comment.
-                if cw_mode_now {
-                    if radio_keyed {
-                        if !connected.session.mox_active() {
-                            connected.session.set_mox(true);
-                            connected.cw_break_in_active = true;
-                        }
-                    } else if connected.cw_break_in_active {
-                        // force_mox_off, not set_mox(false) -- CW
-                        // break-in has its own per-element hang time
-                        // already tuned for this; see that method's
-                        // own doc comment for why a generic PTT tail
-                        // delay would actively break CW here, not
-                        // just be redundant.
-                        connected.session.force_mox_off();
-                        connected.cw_break_in_active = false;
-                    }
-                } else if connected.cw_break_in_active {
-                    // Left CW mode (or a stuck-key lockout just
-                    // engaged) while break-in still held mox up --
-                    // nothing left to hang onto, drop it immediately
-                    // (force_mox_off -- see its own doc comment).
-                    connected.session.force_mox_off();
-                    connected.cw_break_in_active = false;
-                }
-                // The radio's PTT input (a footswitch, the mic's PTT button)
-                // outside CW: it keys and unkeys MOX on its edges, as
-                // piHPSDR (new_protocol.c, radio_ptt). REAL REPORT (G2):
-                // the footswitch did nothing in SSB -- the bit was only
-                // read in CW, for break-in above. Releasing it only unkeys
-                // what it keyed, so it can't end a MOX from the button,
-                // spacebar, Tune or CAT/TCI.
-                // Release is honoured in any mode, in case the mode went
-                // to CW while it was held.
-                if radio_keyed != connected.radio_ptt_was {
-                    if radio_keyed {
-                        if !cw_mode_now
-                            && !connected.session.mox_active()
-                            && connected.tx_enabled
-                            && connected.tx_handle.is_some()
-                            && tx_frequency_allowed(
-                                connected.session.tx_frequency_hz.load(Ordering::Relaxed),
-                                connected.allow_out_of_band_tx.load(Ordering::Relaxed),
-                            )
-                        {
-                            connected.session.set_mox(true);
-                            connected.radio_ptt_mox = true;
-                        }
-                    } else if connected.radio_ptt_mox {
-                        connected.session.set_mox(false);
-                        connected.radio_ptt_mox = false;
-                    }
-                }
-                // MOX ended some other way (the button, a mode change to
-                // CW...): the PTT input no longer owns it.
-                if connected.radio_ptt_mox && !connected.session.mox_active() {
-                    connected.radio_ptt_mox = false;
-                }
-                connected.radio_ptt_was = radio_keyed;
-                // A stale true must never survive mox dropping for some
-                // OTHER reason (manual PTT toggle, Tune ending, a
-                // disconnect, etc.) -- otherwise a later, unrelated
-                // manual PTT press could get silently cut short by this
-                // logic mistakenly believing it owns the mirror.
-                if connected.cw_break_in_active && !connected.session.mox_active() {
-                    connected.cw_break_in_active = false;
-                }
-                let current_width = connected.spectrum.width_hz();
-                // Reused by resolve_tune (clamping a CTUN target so the
-                // passband stays fully on-screen) and by the passband
-                // overlay drawn below -- computed once here rather than
-                // separately in both places.
-                let passband = spectrum::passband_for(current_mode, current_width);
-
-                {
-                    let mut web_tci_addr = connected.web_tci_addr.lock().unwrap();
-                    if *web_tci_addr != connected.tci_addr {
-                        *web_tci_addr = connected.tci_addr.clone();
-                    }
-                }
-                // Powered off: CAT, MIDI and the remote servers key `mox`
-                // themselves, not through RadioSession::set_mox; drop it.
-                // Nothing reaches the radio while off anyway.
-                if !connected.session.is_powered() && connected.session.mox_active() {
-                    connected.session.force_mox_off();
-                    connected.ptt_held = false;
-                }
-                // Remote clients: keep their band list current, and apply a
-                // band one of them has asked for, as its button here would.
-                if connected.tci_server.is_some() {
-                    let bands = visible_bands(connected);
-                    let request = connected.tci_server.as_ref().and_then(|s| {
-                        s.set_bands(bands);
-                        s.take_band_request()
-                    });
-                    if let Some(name) = request {
-                        select_band_by_name(connected, &name);
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    // The transmitter, for their hpsdr_tx: the power setting
-                    // and the meter's own smoothed power and SWR. And a
-                    // power setting one of them has asked for, applied as
-                    // the TX Power slider here does.
-                    let (forward_w, _, swr) = if connected.session.mox_active() {
-                        power_watts_and_swr(
-                            connected.smoothed_fwd_power as u32,
-                            connected.smoothed_rev_power as u32,
-                            connected.device.board,
-                        )
-                    } else {
-                        (0.0, 0.0, 1.0)
-                    };
-                    let info = remote::TxInfo {
-                        // No TxHandle on a receive-only radio.
-                        available: connected.tx_enabled && connected.tx_handle.is_some(),
-                        remote_allowed: connected.web_allow_tx,
-                        power_w: connected.session.tx_power_watts.load(Ordering::Relaxed),
-                        max_power_w: connected.max_tx_power_watts,
-                        forward_w,
-                        swr,
-                        cw_sending: connected.cw_text_sending,
-                        cw_speed_wpm: connected.session.cw_keyer.speed_wpm.load(Ordering::Relaxed),
-                        tune: connected.tune_active,
-                        tune_power_percent: connected.tune_power_percent,
-                        split: connected.split,
-                        tx_on_vfo_b: tx_on_vfo_b(connected),
-                        monitor: connected.tx_monitor_on,
-                        monitor_volume: connected.tx_monitor_volume,
-                        rx_att: rx_att_info(connected),
-                        tx_filter: {
-                            let (low, high) = spectrum::tx_passband_for(
-                                connected.spectrum.mode(),
-                                connected.spectrum.width_hz(),
-                                connected.tx_filter.edges(),
-                            );
-                            (low.round() as i32, high.round() as i32)
-                        },
-                        vfo_a_lock: connected.vfo_a_lock,
-                        vfo_b_lock: connected.vfo_b_lock,
-                        vfo_sync: connected.vfo_sync,
-                        power_off: !connected.session.is_powered(),
-                        mic_db: match &connected.tx_handle {
-                            Some(tx) if connected.session.mox_active() => tx.display.lock().unwrap().mic_pk as f32,
-                            _ => -200.0,
-                        },
-                    };
-                    // TCI's receiver 1 -- the first extra receiver, as
-                    // Thetis's RX2 (see tci::Rx2Share): what clients asked
-                    // of it, applied as its own window would, and its state
-                    // for them.
-                    let rx2_requests = connected.tci_server.as_ref().map(|s| s.take_rx2_requests());
-                    // rx_enable:1 -- open an extra receiver, as Add Receiver
-                    // does, or close it, as its window's close button does.
-                    // An open one is opened, a closed one closed, only if
-                    // there isn't / is one; with no receiver free it stays
-                    // closed, and clients are told so.
-                    match rx2_requests.as_ref().and_then(|r| r.enable) {
-                        Some(true) if connected.extra_receivers.is_empty() => {
-                            add_extra_receiver(connected);
-                        }
-                        Some(false) => {
-                            if let Some(rx) =
-                                connected.extra_receivers.iter().min_by_key(|rx| rx.lock().unwrap().ddc_index)
-                            {
-                                let mut rx = rx.lock().unwrap();
-                                rx.open = false;
-                                rx.settings_dirty.store(true, Ordering::Relaxed);
-                            }
-                        }
-                        _ => {}
-                    }
-                    if let Some(s) = connected.tci_server.as_ref() {
-                        let first = connected
-                            .extra_receivers
-                            .iter()
-                            .filter(|rx| rx.lock().unwrap().open)
-                            .min_by_key(|rx| rx.lock().unwrap().ddc_index)
-                            .cloned();
-                        match first {
-                            Some(rx) => {
-                                let mut rx = rx.lock().unwrap();
-                                if apply_tci_rx2_requests(&mut rx, rx2_requests.unwrap_or_default()) {
-                                    // Its window applies RIT and CTUN to the DSP
-                                    // when it draws: draw it now.
-                                    ui.ctx().request_repaint_of(egui::ViewportId::from_hash_of((
-                                        "extra_receiver",
-                                        rx.ddc_index,
-                                    )));
-                                }
-                                let ddc_hz = rx.frequency_hz.load(Ordering::Relaxed) as u64;
-                                let state = tci::Rx2State {
-                                    sample_rate_hz: rx.sample_rate_hz.load(Ordering::Relaxed),
-                                    frequency_hz: if rx.ctun { rx.ctun_frequency_hz as u64 } else { ddc_hz },
-                                    dds_hz: ddc_hz,
-                                    vfo_b_hz: rx.vfo_b_frequency_hz as u64,
-                                    rit_enabled: rx.rit_enabled,
-                                    rit_offset_hz: rx.rit_offset_hz.round() as i32,
-                                    ctun: rx.ctun,
-                                };
-                                let taps = tci::Rx2Taps {
-                                    demod_params: rx.spectrum.demod_params_handle(),
-                                    audio: Arc::clone(&rx.spectrum.tci_audio_out),
-                                    iq: Arc::clone(&rx.spectrum.iq_out),
-                                    display: Arc::clone(&rx.spectrum.display),
-                                };
-                                s.set_rx2(Some((taps, state)));
-                            }
-                            None => s.set_rx2(None),
-                        }
-                    }
-                    let tx_profiles = remote::TxProfiles {
-                        names: connected.tx_profiles.iter().map(|p| p.name.clone()).collect(),
-                        current: connected
-                            .tx_profile
-                            .clone()
-                            .filter(|n| connected.tx_profiles.iter().any(|p| &p.name == n))
-                            .unwrap_or_default(),
-                    };
-                    let power_request = connected.tci_server.as_ref().and_then(|s| {
-                        s.set_tx_info(info);
-                        s.set_tx_profiles(tx_profiles);
-                        s.take_power_request()
-                    });
-                    // CW text from TCI clients (cw_macros): into the same
-                    // queue as CAT's KY, so it's sent -- and the radio
-                    // unkeyed after -- by the same code further down (see
-                    // cw_remote_pending). The speed is the CW tab's own.
-                    let cw = connected.tci_server.as_ref().map(|s| {
-                        s.set_cw_messages(&connected.cw_text_messages);
-                        s.set_paddle_keys(connected.cw_paddle_keys);
-                        s.take_cw()
-                    });
-                    if let Some(cw) = cw {
-                        if let Some(wpm) = cw.speed_wpm {
-                            connected.session.cw_keyer.speed_wpm.store(wpm, Ordering::Relaxed);
-                            connected.settings_dirty.store(true, Ordering::Relaxed);
-                        }
-                        if cw.stop {
-                            connected.cw_remote_stop.store(true, Ordering::Relaxed);
-                        }
-                        if !cw.text.is_empty() && connected.tx_enabled {
-                            connected.cw_remote_pending.lock().unwrap().extend(cw.text);
-                        }
-                    }
-                    // A client's filter width (TCI's rx_filter_band, the web
-                    // client's filter control): the TX filter follows, and
-                    // it's remembered for the mode, as the width control
-                    // here does.
-                    if connected.tci_server.as_ref().is_some_and(|s| s.take_filter_changed()) {
-                        let width = connected.spectrum.width_hz();
-                        if let Some(tx) = &connected.tx_handle {
-                            tx.set_width_hz(width);
-                        }
-                        connected.width_memory.insert(connected.spectrum.mode().label().to_string(), width);
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    // TCI's tune and tune_drive, as the TUNE button and
-                    // Settings -> TX -> Tune Power.
-                    let control = connected.tci_server.as_ref().map(|s| s.take_control()).unwrap_or_default();
-                    if let Some(percent) = control.tune_power_percent {
-                        connected.tune_power_percent = percent.min(100);
-                        if connected.tune_active {
-                            let base = connected
-                                .pre_tune_power_watts
-                                .unwrap_or_else(|| connected.session.tx_power_watts.load(Ordering::Relaxed));
-                            let watts = tune_power_level(connected, base);
-                            connected.session.tx_power_watts.store(watts, Ordering::Relaxed);
-                        }
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    // split_enable, as the Split button (Duplex goes with it
-                    // when Split goes off).
-                    if let Some(on) = control.split {
-                        connected.split = on;
-                        connected.duplex &= on;
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    // vfo_swap_ex, rx_step_att_ex and mon_enable, as A<>B,
-                    // the RX Attenuation slider and Monitor TX Audio.
-                    if control.vfo_swap {
-                        swap_vfos(connected, freq_hz, sample_rate, passband);
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    if let Some(db) = control.rx_att_db {
-                        if set_rx_att_db(connected, db) {
-                            connected.settings_dirty.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    if let Some(on) = control.monitor {
-                        set_tx_monitor(connected, on);
-                    }
-                    if let Some(volume) = control.monitor_volume {
-                        set_tx_monitor_volume(connected, volume);
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    // tx_profile_ex and tx_filter_band_ex, as Settings ->
-                    // TX -> TX Profile and TX Filter. A profile that isn't
-                    // there is ignored, as Thetis does.
-                    if let Some(name) = &control.tx_profile {
-                        if let Some(profile) = connected.tx_profiles.iter().find(|p| &p.name == name).cloned() {
-                            apply_tx_profile(connected, &profile);
-                            connected.settings_dirty.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    // lock / vfo_lock and vfo_sync_ex, as the Lock and Sync
-                    // buttons (a lock turns Sync off next frame).
-                    if let Some(on) = control.vfo_a_lock {
-                        connected.vfo_a_lock = on;
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    if let Some(on) = control.vfo_b_lock {
-                        connected.vfo_b_lock = on;
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    if let Some(on) = control.vfo_sync {
-                        set_vfo_sync(connected, on);
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    if let Some(on) = control.power {
-                        set_power(connected, on);
-                    }
-                    if let Some((low, high)) = control.tx_filter {
-                        connected.tx_filter.set_passband(low, high);
-                        if let Some(tx) = &connected.tx_handle {
-                            tx.set_filter(connected.tx_filter.edges());
-                        }
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                    if let Some(on) = control.tune {
-                        if on != connected.tune_active && (connected.tx_enabled || !on) {
-                            toggle_tune(connected);
-                        }
-                    }
-                    if let Some(watts) = power_request.filter(|_| connected.tx_enabled) {
-                        connected
-                            .session
-                            .tx_power_watts
-                            .store(watts.min(connected.max_tx_power_watts), Ordering::Relaxed);
-                        if connected.tune_active || connected.two_tone_active {
-                            connected.pre_tune_power_watts = None;
-                        }
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                }
-
-                // CAT's PC (TCP and serial ports alike): the maximum it's a
-                // percentage of, and a setting a client has asked for,
-                // applied as TCI's drive is above.
-                {
-                    let can_transmit = connected.tx_enabled && connected.tx_handle.is_some();
-                    let max = if can_transmit { connected.max_tx_power_watts } else { 0 };
-                    connected.cat_power.max_watts.store(max, Ordering::Relaxed);
-                    if let Some(watts) = connected.cat_power.take_request().filter(|_| can_transmit) {
-                        connected.session.tx_power_watts.store(watts.min(max), Ordering::Relaxed);
-                        if connected.tune_active || connected.two_tone_active {
-                            connected.pre_tune_power_watts = None;
-                        }
-                        connected.settings_dirty.store(true, Ordering::Relaxed);
-                    }
-                }
-
-                // See RadioSession::requested_frequency_hz's doc comment.
-                // A network client (rigctl/CAT/TCI) requesting a new
-                // frequency lands here, not directly on the hardware --
-                // reconcile it exactly like any other frequency change
-                // that needs to respect CTUN (same resolve_tune call the
-                // scroll-tune/VFO-B-button handlers use).
-                //
-                // VFO Sync's request (VFO B was tuned) goes the same way.
-                // With VFO A locked, neither is applied -- clients then
-                // hear the frequency it stayed on.
-                let network_request = connected
-                    .session
-                    .requested_frequency_hz
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                let network_request = (network_request != connected.last_requested_frequency_hz).then(|| {
-                    connected.last_requested_frequency_hz = network_request;
-                    network_request
-                });
-                let sync_request = connected.vfo_sync_a_request.take();
-                let request = network_request.or(sync_request);
-                if let Some(requested_freq_hz) = request.filter(|_| !connected.vfo_a_lock) {
-                    // requested_freq_hz is whatever a network client wrote
-                    // (RF/displayed space -- CAT/rigctl/TCI never see IF),
-                    // so convert back to real hardware IF before handing
-                    // it to resolve_tune, which operates purely in IF
-                    // space. Ordinary (non-XVTR) frequencies see offset 0
-                    // and are unaffected.
-                    // Also explicitly (re)derives active_xvtr from this
-                    // RF-space request -- see its doc comment: unlike
-                    // inferring from the real IF, a request in RF space is
-                    // unambiguous, so this is a case where auto-SETTING it
-                    // (not just auto-clearing) is correct.
-                    //
-                    // A request no transverter covers and the radio can't
-                    // tune itself -- just past the edge of the transverter
-                    // in use, say -- stays on that transverter, at the edge
-                    // of its range, and with none in use is ignored. REAL
-                    // REPORT (2026-11-07, hpsdr-remote on QO-100 with a
-                    // Pluto): it was taken as an IF frequency instead,
-                    // clamped to u32::MAX, and the radio sat at 4294.888 MHz.
-                    let target: Option<(Option<String>, i64, u64)> =
-                        match xvtr_for_rf_freq(&connected.xvtrs, requested_freq_hz) {
-                            Some(x) => Some((Some(x.name.clone()), xvtr_rf_offset(x), requested_freq_hz)),
-                            None if (connected.device.frequency_min..=connected.device.frequency_max)
-                                .contains(&requested_freq_hz) =>
-                            {
-                                Some((None, 0, requested_freq_hz))
-                            }
-                            None => connected
-                                .active_xvtr
-                                .as_deref()
-                                .and_then(|name| connected.xvtrs.iter().find(|x| x.name == name))
-                                .map(|x| {
-                                    let rf = requested_freq_hz.clamp(x.frequency_min_hz, x.frequency_max_hz);
-                                    (Some(x.name.clone()), xvtr_rf_offset(x), rf)
-                                }),
-                        };
-                    if let Some((requested_xvtr, requested_offset_hz, requested_rf_hz)) = target {
-                        connected.active_xvtr = requested_xvtr;
-                        let requested_if_hz =
-                            (requested_rf_hz as i64 - requested_offset_hz).clamp(0, u32::MAX as i64) as u32;
-                        let (effective_freq, retune) =
-                            resolve_tune(connected.ctun, freq_hz, sample_rate, passband, requested_if_hz);
-                        if let Some(lo) = retune {
-                            connected.session.set_frequency(lo);
-                        } else if effective_freq != requested_if_hz {
-                            // CTUN on, and the request is outside what it can
-                            // reach in the current span: a jump (a band change),
-                            // so retune the hardware there, as the band buttons
-                            // do, rather than clamping it to the span's edge.
-                            // REAL REPORT (2026-11-07, hpsdr-remote over TCI):
-                            // a band button's new frequency showed for a moment,
-                            // then the next status update put it back.
-                            connected.session.set_frequency(requested_if_hz);
-                            connected.ctun_frequency_hz = requested_if_hz;
-                        } else {
-                            connected.ctun_frequency_hz = effective_freq;
-                        }
-                    }
-                    // settings_changed isn't declared yet at this point in
-                    // the frame -- settings_dirty is the established
-                    // mechanism for marking a save needed from outside its
-                    // scope (see e.g. the rigctl/TCI/CAT Start buttons'
-                    // own use of it).
-                    connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-
-                // RIT/XIT: see RadioSession::rit_enabled's doc comment --
-                // a single shared atomic per value, written directly by
-                // whichever side changes it (this app's own UI below, or
-                // rigctl/CAT/TCI's set commands), with no CTUN-style
-                // reconciliation needed. This just catches an externally
-                // (network-)driven change and mirrors it into local state
-                // for rendering/persistence -- a UI-driven change writes
-                // both sides together at its own call site below, so it
-                // never shows up here as a "change" (already equal by the
-                // time this runs next frame).
-                let net_rit_enabled = connected.session.rit_enabled.load(std::sync::atomic::Ordering::Relaxed);
-                let net_rit_offset_hz =
-                    connected.session.rit_offset_hz.load(std::sync::atomic::Ordering::Relaxed) as f64;
-                if net_rit_enabled != connected.rit_enabled || net_rit_offset_hz != connected.rit_offset_hz {
-                    connected.rit_enabled = net_rit_enabled;
-                    connected.rit_offset_hz = net_rit_offset_hz;
-                    connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                let net_xit_enabled = connected.session.xit_enabled.load(std::sync::atomic::Ordering::Relaxed);
-                let net_xit_offset_hz =
-                    connected.session.xit_offset_hz.load(std::sync::atomic::Ordering::Relaxed) as f64;
-                if net_xit_enabled != connected.xit_enabled || net_xit_offset_hz != connected.xit_offset_hz {
-                    connected.xit_enabled = net_xit_enabled;
-                    connected.xit_offset_hz = net_xit_offset_hz;
-                    connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-
-                // A radio that can't transmit is never left keyed, however
-                // MOX was set: CAT, TCI, a serial PTT line, a MIDI CW key
-                // (see cannot_transmit). MIDI/controller MOX and Tune are
-                // refused before they get this far.
-                if cannot_transmit(connected) && connected.session.mox_active() {
-                    connected.session.force_mox_off();
-                }
-
-                // MIDI control surface: drain whatever arrived on the
-                // worker thread's queue since last frame (see
-                // midi::MidiWorker's own doc comment for why that thread
-                // only parses bytes and queues them, rather than matching/
-                // dispatching itself). While Settings -> MIDI's Learn
-                // button is active, the first event is captured for the
-                // binding-editor form instead of being dispatched --
-                // piHPSDR's own "MIDI Configure" behavior.
-                // The MIDI thread acts on a CW key itself (midi::MidiCwKey):
-                // tell it which controls are CW keys, and whether it may key.
-                connected.midi.cw_key.set_bindings(&connected.midi_bindings);
-                connected.midi.cw_key.set_tx_available(connected.tx_enabled && connected.tx_handle.is_some());
-                connected.midi.cw_key.set_tx_busy(
-                    connected.tune_active || connected.two_tone_active || connected.cw_text_sending,
-                );
-                loop {
-                    let ev = {
-                        let mut events = connected.midi.events.lock().unwrap();
-                        events.pop_front()
-                    };
-                    let Some(ev) = ev else { break };
-                    if connected.midi_learn.listening {
-                        connected.midi_learn.listening = false;
-                        connected.midi_learn.captured = Some(ev);
-                        break;
-                    }
-                    dispatch_midi_event(connected, ev, freq_hz, sample_rate, passband);
-                }
-                // A front-panel controller's knobs and buttons, through the
-                // same actions.
-                let controller_events = connected.controller.as_ref().map(|c| c.poll()).unwrap_or_default();
-                for ev in controller_events {
-                    dispatch_controller_event(connected, ev, freq_hz, sample_rate, passband);
-                }
-                update_g2_panel_leds(connected);
-                update_radio_monitor(connected);
-                midi_feedback(connected);
-
-                if track_gain_per_mode(&connected.spectrum, &mut connected.gain_memory, &mut connected.gain_mode) {
-                    connected.settings_dirty.store(true, Ordering::Relaxed);
-                }
-                if track_step_per_mode(
-                    connected.spectrum.mode(),
-                    &mut connected.vfo_step_hz,
-                    &mut connected.step_memory,
-                    &mut connected.step_mode,
-                ) {
-                    connected.settings_dirty.store(true, Ordering::Relaxed);
-                }
-                let current_gain = connected.spectrum.gain();
-                let current_agc = connected.spectrum.agc();
-                let agc_params = connected.spectrum.agc_params();
-
-                // QO-100 beacon monitor and LNB lock -- before the CTUN
-                // offset below, since the lock can move the CTUN
-                // listening frequency.
-                connected.spectrum.set_psk_beacon_offset(beacon_iq_offset_hz(connected));
-                apply_lnb_correction(connected);
-
-                // CTUN: keep the analyzer thread's copy of the LO
-                // frequency and shift offset in sync every frame,
-                // regardless of whether either changed this frame --
-                // cheap (a mutex lock), and means a SpectrumHandle
-                // recreated elsewhere (e.g. change_sample_rate) picks up
-                // the right state on its very next frame rather than
-                // needing its own special-cased resync.
-                let ctun_offset_hz = if connected.ctun {
-                    connected.ctun_frequency_hz as f64 - freq_hz as f64
-                } else {
-                    0.0
-                };
-                // RIT ("Receiver Incremental Tuning"): summed into the
-                // same WDSP RXA shift CTUN uses (WDSP has one shift
-                // register -- see ConnectedState::rit_enabled's doc
-                // comment) but deliberately NOT folded into
-                // ctun_offset_hz itself, which drives the visible dial
-                // line/passband overlay/zoom centering below -- RIT is
-                // meant to nudge only what's actually demodulated, never
-                // the displayed/logged frequency, matching standard rig
-                // convention.
-                let rit_offset_hz = if connected.rit_enabled { connected.rit_offset_hz } else { 0.0 };
-                connected
-                    .spectrum
-                    .set_ctun(connected.ctun || connected.rit_enabled, ctun_offset_hz + rit_offset_hz);
-                connected.spectrum.set_cw_decode_enabled(connected.cw_decode_enabled);
-                connected.spectrum.set_duplex(connected.duplex);
-                // Zoom should keep the CTUN'd listen frequency (where the
-                // filter/passband actually is) centered, not the parked
-                // hardware LO -- otherwise the filter drifts toward one
-                // edge of the zoomed view instead of staying put. WDSP's
-                // own fscLin/fscHin clipping (inside set_zoom_pan) only
-                // ever sees whatever pan value we hand it here, so the
-                // CTUN adjustment has to happen before this call, not just
-                // in the axis-label math further down.
-                let rx_half_span_hz = sample_rate as f64 / 2.0;
-                let rx_max_pan_hz = rx_half_span_hz - rx_half_span_hz / connected.spectrum_zoom as f64;
-                let rx_pan_offset_hz = (ctun_offset_hz + connected.spectrum_pan as f64 * rx_max_pan_hz)
-                    .clamp(-rx_max_pan_hz, rx_max_pan_hz);
-                let rx_effective_pan =
-                    if rx_max_pan_hz > 0.0 { (rx_pan_offset_hz / rx_max_pan_hz) as f32 } else { 0.0 };
-                connected.spectrum.set_zoom_pan(connected.spectrum_zoom, rx_effective_pan);
-                if connected.device.board == Boards::Pluto {
-                    connected.spectrum.set_rf_gain_offset_db(pluto_rf_gain_offset_db(
-                        connected.session.rx_attenuation.load(Ordering::Relaxed),
-                        connected.session.frequency_hz.load(Ordering::Relaxed),
-                    ));
-                }
-                // TX has no CTUN concept -- tx_spectrum's own generated IQ
-                // is always centered on the real TX carrier (see the "force
-                // ctun_offset_hz to 0 while transmitting" passband-overlay
-                // logic below) -- so it zooms around the plain slider Pan.
-                // Duplex: the main panel stays on RX, and tx_spectrum only
-                // feeds the inset, zoomed to the TX filter plus a margin
-                // (tx_inset_shown_hz, for draw_tx_spectrum_inset).
-                let tx_spectrum_rate = if connected.device.protocol == 2 { 192_000.0 } else { 48_000.0 };
-                // The TX filter's own passband (Settings -> TX -> TX Filter).
-                let tx_passband = spectrum::tx_passband_for(current_mode, current_width, connected.tx_filter.edges());
-                let tx_inset_filter_hz = tx_inset_filter(current_mode, tx_passband);
-                let tx_inset_shown_hz = if connected.duplex {
-                    let (zoom, pan, shown) = tx_inset_zoom_pan(tx_inset_window(tx_inset_filter_hz), tx_spectrum_rate);
-                    connected.tx_spectrum.set_zoom_pan(zoom, pan);
-                    shown
-                } else {
-                    connected.tx_spectrum.set_zoom_pan(connected.spectrum_zoom, connected.spectrum_pan);
-                    (0.0, 0.0)
-                };
-                let dial_freq_hz = if connected.ctun { connected.ctun_frequency_hz } else { freq_hz };
-                // Active transverter (if any) -- see
-                // ConnectedState::active_xvtr's doc comment: EXPLICIT
-                // state (set by band-button clicks / external RF-space
-                // frequency requests below), not re-derived from
-                // dial_freq_hz alone, since a transverter's IF range
-                // typically overlaps an ordinary HF band's range and
-                // frequency-only inference can't tell them apart. Auto-
-                // cleared here (not auto-set) if the real IF has drifted
-                // outside the active slot's own IF range -- e.g. scrolled
-                // away -- so this can't get stuck showing a stale
-                // transverter label. Computed into owned values (not a
-                // borrow of connected.xvtrs) so it doesn't conflict with
-                // connected being mutated further down this same frame.
-                if let Some(name) = &connected.active_xvtr {
-                    let still_in_range = connected.xvtrs.iter().any(|x| {
-                        if &x.name != name {
-                            return false;
-                        }
-                        let offset = xvtr_rf_offset(x);
-                        let if_low = x.frequency_min_hz as i64 - offset;
-                        let if_high = x.frequency_max_hz as i64 - offset;
-                        let f = dial_freq_hz as i64;
-                        f >= if_low && f <= if_high
-                    });
-                    if !still_in_range {
-                        connected.active_xvtr = None;
-                    }
-                }
-                let (xvtr_rf_offset_hz, xvtr_disable_pa, active_xvtr_name): (i64, bool, Option<String>) =
-                    match connected.active_xvtr.as_deref().and_then(|name| connected.xvtrs.iter().find(|x| x.name == name)) {
-                        Some(x) => (xvtr_rf_offset(x), x.disable_pa, Some(x.name.clone())),
-                        None => (0, false, None),
-                    };
-                let displayed_freq_hz = (dial_freq_hz as i64 + xvtr_rf_offset_hz).max(0) as u64;
-                // As RF, so the manual notches (RF frequencies) land
-                // right on a transverter band -- see
-                // DemodParams::lo_frequency_hz.
-                connected.spectrum.set_lo_frequency_hz((freq_hz as i64 + xvtr_rf_offset_hz) as f64);
-                // VFO B's own transverter -- same auto-clear as VFO A's
-                // just above if VFO B has been scrolled out of its range.
-                if let Some(x) = vfo_b_xvtr(connected) {
-                    let offset = xvtr_rf_offset(x);
-                    let f = connected.vfo_b_frequency_hz as i64;
-                    if f < x.frequency_min_hz as i64 - offset || f > x.frequency_max_hz as i64 - offset {
-                        connected.vfo_b_xvtr = None;
-                    }
-                }
-                let vfo_b_rf_offset_hz = vfo_b_rf_offset(connected);
-                // Transmitting on VFO B (Split/Duplex): its transverter, not
-                // VFO A's, decides the TX RF frequency, PA disable and TX
-                // OC/antenna band (below).
-                let tx_on_b = tx_on_vfo_b(connected);
-                let tx_xvtr_disable_pa =
-                    if tx_on_b { vfo_b_xvtr(connected).is_some_and(|x| x.disable_pa) } else { xvtr_disable_pa };
-                connected
-                    .session
-                    .disable_pa
-                    .store(tx_xvtr_disable_pa, std::sync::atomic::Ordering::Relaxed);
-                // See RadioSession::mute_local_audio_for_tci's doc comment
-                // -- recomputed every frame (not just when the checkbox or
-                // TCI Start/Stop are clicked) so it stays correct even
-                // while Settings -> Network isn't the visible tab.
-                // Only while a client is actually connected, not merely
-                // while the server is listening.
-                connected.session.mute_local_audio_for_tci.store(
-                    connected.mute_local_audio_during_tci
-                        && connected.tci_server.as_ref().is_some_and(|s| s.is_connected()),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                // Open Collector outputs -- see OcMask's doc comment.
-                // Same band resolution as xvtr_disable_pa just above
-                // (active_xvtr_name if a transverter's active, otherwise
-                // the real hardware LO's own band -- freq_hz, not
-                // dial_freq_hz, matching pa_gain_db's identical
-                // real-RF-path reasoning just above in this same frame).
-                // ROOT CAUSE FIX for a real report ("we should be able to
-                // bypass the filters" while on Gen): this used to fall
-                // back to "" (no legitimate band is ever named that),
-                // which silently forced OC-outputs-all-off/antenna-ANT1
-                // whenever tuned to Gen, with no way to configure it --
-                // oc_settings.get("")/antenna_settings.get("") could
-                // never hit, `unwrap_or_default()` always won. "Gen" is
-                // the same fallback the band-button row and the per-band
-                // OC/Antenna settings table itself already use (see
-                // gen_band's own doc comment) -- matching it here makes
-                // "Gen" a normal, configurable band name in
-                // oc_settings/antenna_settings too, so an operator can
-                // set up its own OC/antenna routing (e.g. a wideband/
-                // bypass port) exactly like any real band.
-                let current_band_name: &str = match active_xvtr_name.as_deref() {
-                    Some(name) => name,
-                    None => band_for_frequency(freq_hz).map(|b| b.name).unwrap_or("Gen"),
-                };
-                if track_sat_vfo_b(connected, displayed_freq_hz, current_band_name) {
-                    connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                if track_vfo_sync(connected, displayed_freq_hz, dial_freq_hz) {
-                    connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                // TX on VFO B: its transverter's (or IF's) band for the TX
-                // OC outputs and TX antenna -- same resolution as
-                // current_band_name.
-                let tx_band_name: String = if tx_on_b {
-                    match vfo_b_xvtr(connected) {
-                        Some(x) => x.name.clone(),
-                        None => band_for_frequency(connected.vfo_b_frequency_hz).map(|b| b.name).unwrap_or("Gen").to_string(),
-                    }
-                } else {
-                    current_band_name.to_string()
-                };
-                let oc = connected.oc_settings.get(current_band_name).copied().unwrap_or_default();
-                let oc_tx = connected.oc_settings.get(tx_band_name.as_str()).copied().unwrap_or_default().tx;
-                let oc_tx_resolved = if connected.tune_active { oc_tx | connected.oc_tune } else { oc_tx };
-                connected.session.oc_rx.store(oc.rx, std::sync::atomic::Ordering::Relaxed);
-                connected.session.oc_tx.store(oc_tx_resolved, std::sync::atomic::Ordering::Relaxed);
-                // RX/TX antenna -- see AntennaMask's doc comment. Same
-                // per-band resolution as OC just above.
-                let ant = connected.antenna_settings.get(current_band_name).copied().unwrap_or_default();
-                let tx_ant = connected.antenna_settings.get(tx_band_name.as_str()).copied().unwrap_or_default().tx;
-                connected.session.rx_antenna.store(ant.rx, std::sync::atomic::Ordering::Relaxed);
-                connected.session.tx_antenna.store(tx_ant, std::sync::atomic::Ordering::Relaxed);
-                // See RadioSession::rx_frequency_hz's doc comment -- kept
-                // in sync every frame here so rigctl/TCI/CAT report the
-                // CTUN'd listen frequency, not the parked hardware LO --
-                // and, if a transverter is active, the real RF frequency
-                // rather than the radio's own IF.
-                connected.session.rx_frequency_hz.store(displayed_freq_hz, std::sync::atomic::Ordering::Relaxed);
-                connected.session.rx_rf_offset_hz.store(xvtr_rf_offset_hz, std::sync::atomic::Ordering::Relaxed);
-                // VFO B for TCI -- see radio::VfoBShared. A requested
-                // frequency is applied like a VFO-B keypad entry: RF
-                // space, picking the transverter whose range covers it.
-                let vfo_b_request = connected.session.vfo_b.requested_hz.swap(0, std::sync::atomic::Ordering::Relaxed);
-                if vfo_b_request != 0 && !connected.vfo_b_lock {
-                    let xvtr = xvtr_for_rf_freq(&connected.xvtrs, vfo_b_request);
-                    let offset = xvtr.map(xvtr_rf_offset).unwrap_or(0);
-                    connected.vfo_b_xvtr = xvtr.map(|x| x.name.clone());
-                    connected.vfo_b_frequency_hz = (vfo_b_request as i64 - offset)
-                        .clamp(connected.device.frequency_min as i64, connected.device.frequency_max as i64)
-                        as u32;
-                    connected.settings_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                connected.session.vfo_b.frequency_hz.store(
-                    (connected.vfo_b_frequency_hz as i64 + vfo_b_rf_offset(connected)).max(0) as u64,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                // See RadioSession::tx_frequency_hz's doc comment --
-                // kept in sync every frame here (same "cheap, no call
-                // site can forget it" reasoning as ctun_offset_hz just
-                // above) so PTT transmits on the right frequency
-                // regardless of which of CTUN/Split (if either) is
-                // active. Split takes priority over CTUN when both are
-                // somehow on at once -- see ConnectedState::split's doc
-                // comment for why that's the correct precedence. Duplex
-                // always transmits on VFO B too.
-                let tx_dial_freq_hz = if tx_on_b { connected.vfo_b_frequency_hz } else { dial_freq_hz };
-                let tx_rf_offset_hz = if tx_on_b { vfo_b_rf_offset_hz } else { xvtr_rf_offset_hz };
-                // XIT ("Transmitter Incremental Tuning"): nudges the real
-                // TX NCO frequency on top of whichever of Split/dial is
-                // already selected above -- see ConnectedState::
-                // xit_enabled's doc comment for why this can't be a
-                // WDSP-side shift the way RIT is (no TXA shift primitive
-                // exists in this project's WDSP bindings).
-                let xit_offset_hz = if connected.xit_enabled { connected.xit_offset_hz } else { 0.0 };
-                let tx_dial_freq_hz = (tx_dial_freq_hz as i64 + xit_offset_hz.round() as i64).max(0) as u32;
-                // FM repeater shift (issue #15): VFO A plus or minus the
-                // band's offset. Split/Duplex, which name their own TX
-                // frequency on VFO B, take precedence.
-                let repeater_shift_hz = if current_mode == spectrum::Mode::Fmn && !tx_on_b && connected.fm_shift != 0 {
-                    connected.fm_shift as i64 * repeater_offset_hz(connected, displayed_freq_hz) as i64
-                } else {
-                    0
-                };
-                let tx_dial_freq_hz = (tx_dial_freq_hz as i64 + repeater_shift_hz).max(0) as u32;
-                if let Some(tx) = &connected.tx_handle {
-                    tx.set_ctcss_hz(if current_mode == spectrum::Mode::Fmn { connected.ctcss_hz } else { 0.0 });
-                    tx.set_fm_deviation_hz(connected.fm_deviation_hz);
-                }
-                // ROOT CAUSE FIX for a real report: this project's own
-                // CW RX convention (spectrum::passband_for's Cwl/Cwu
-                // arms) puts the filter -- and therefore the signal
-                // you're actually zero-beat on -- at `dial +/- CW
-                // Pitch`, NOT at the dial frequency itself (the dial/
-                // hardware LO never moves for CW specifically; only
-                // WDSP's own audio-domain passband is offset). Without
-                // an equivalent TX-side adjustment, replying to a
-                // station you've correctly zero-beat (tuned so you
-                // hear them at your own pitch) transmitted `CW Pitch`
-                // Hz AWAY from their actual frequency, not on it --
-                // confirmed against piHPSDR's own old_protocol.c
-                // (get_tx_vfo's frequency resolution): when its
-                // equivalent "CW is NOT on the raw VFO frequency"
-                // convention is active (this project's only
-                // convention -- there's no toggle here), it applies
-                // exactly this same `freq += cw_keyer_sidetone_frequency`
-                // (CWU) / `-=` (CWL) adjustment for TX, pairing the RX
-                // offset above with a matching TX one so a zero-beat
-                // reply lands exactly on the other station's frequency.
-                // No effect on any other mode (XIT above already
-                // covers "nudge the real TX frequency independent of
-                // the dial" for those).
-                let cw_pitch_hz = spectrum::cw_pitch_hz().round() as i64;
-                let tx_dial_freq_hz = match current_mode {
-                    spectrum::Mode::Cwu => (tx_dial_freq_hz as i64 + cw_pitch_hz).max(0) as u32,
-                    spectrum::Mode::Cwl => (tx_dial_freq_hz as i64 - cw_pitch_hz).max(0) as u32,
-                    _ => tx_dial_freq_hz,
-                };
-                connected.session.tx_frequency_hz.store(tx_dial_freq_hz, std::sync::atomic::Ordering::Relaxed);
-                // The HL2 IO board switches amplifiers/transverters on the
-                // real RF TX frequency, not the radio's IF.
-                let tx_rf_hz = (tx_dial_freq_hz as i64 + tx_rf_offset_hz).max(0) as u64;
-                connected.session.hl2_io_board.tx_rf_frequency_hz.store(tx_rf_hz, std::sync::atomic::Ordering::Relaxed);
-                // So does an amplifier following CAT (a serial port with
-                // "Report TX frequency").
-                connected.tx_rf_frequency_hz.store(tx_rf_hz, std::sync::atomic::Ordering::Relaxed);
-                // Through a transverter, the out-of-band TX check goes by
-                // its RF range -- see tx_frequency_allowed.
-                let tx_xvtr = if tx_on_b {
-                    vfo_b_xvtr(connected)
-                } else {
-                    connected.active_xvtr.as_deref().and_then(|name| connected.xvtrs.iter().find(|x| x.name == name))
-                };
-                TX_XVTR_STATE.store(tx_xvtr_state(tx_xvtr, tx_rf_hz), std::sync::atomic::Ordering::Relaxed);
+                let FrameLogic { rigctl_status, tci_status, cat_status, web_status, remote_clients, freq_hz, sample_rate, current_mode, current_width, passband, current_gain, current_agc, agc_params, ctun_offset_hz, tx_passband, tx_inset_filter_hz, tx_inset_shown_hz, dial_freq_hz, xvtr_rf_offset_hz, active_xvtr_name, displayed_freq_hz, vfo_b_rf_offset_hz, tx_on_b } =
+                    frame_logic(connected, ui.ctx());
 
                 // While transmitting, show tx_spectrum (fed with the
                 // actual generated TX IQ -- see ConnectedState::tx_spectrum's
@@ -15326,9 +15441,13 @@ impl eframe::App for HpsdrApp {
                     connected.spectrum.recorder.stop();
                     connected.session.stop();
                     connected.spectrum.stop();
+                    drop(guard);
+                    drop(shared);
                     let ctx = ui.ctx().clone();
                     self.state = AppState::Discovering(DiscoveryWindow::new(&ctx, false));
                 } else if let Some(device) = restart_after_firmware_update {
+                    drop(guard);
+                    drop(shared);
                     // Reconnects automatically once an in-app firmware
                     // update finishes, loading the same saved Config a
                     // manual Stop-then-rediscover-then-Start would have --
@@ -15380,7 +15499,7 @@ impl eframe::App for HpsdrApp {
                     let device = discovered.lock().unwrap().first().copied().unwrap_or(device);
                     let cfg = Config::load(device.mac);
                     self.state = match connect_to_device(device, &cfg, true) {
-                        Ok(new_connected) => AppState::Connected(new_connected),
+                        Ok(new_connected) => AppState::Connected(ConnectedHandle::new(new_connected, ui.ctx())),
                         Err(e) => AppState::Error(e),
                     };
                 }
