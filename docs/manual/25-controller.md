@@ -2,7 +2,9 @@
 
 hpsdr-rs can use the front-panel controllers piHPSDR supports, wired to a
 Raspberry Pi's GPIO header: rotary encoders (most with a push button), a VFO
-knob and push switches. Settings → **Controller** chooses which one is fitted:
+knob and push switches -- and the ANAN G2 Ultra's front panel, which
+talks over a serial line instead (see [below](#g2-ultra-front-panel)).
+Settings → **Controller** chooses which one is fitted:
 
 | Controller | Encoders | Switches |
 |---|---|---|
@@ -10,6 +12,7 @@ knob and push switches. Settings → **Controller** chooses which one is fitted:
 | **Controller 2 V1** | 4 with push buttons, and the VFO knob | 16, on an MCP23017 (I2C) |
 | **Controller 2 V2** | 4 dual (top and bottom) with push buttons, and the VFO knob | 16, on an MCP23017 (I2C) |
 | **G2 V1 front panel** | as Controller 2 V2 | 16, on an MCP23017 (I2C) |
+| **G2 Ultra front panel (serial)** | 6 dual knobs and the VFO knob | its buttons and keypad, on a serial line |
 
 Choosing one sets piHPSDR's GPIO lines for it and a default action for each
 control; **Restore defaults** puts them back. The setup is kept on this
@@ -80,6 +83,41 @@ The controller is only supported on Linux; elsewhere the tab says so.
 
 The CW paddle, straight key and PTT lines piHPSDR also offers on spare GPIO
 lines aren't supported yet.
+
+## G2 Ultra front panel
+
+![Screenshot needed: Settings → Controller with the G2 Ultra front panel chosen](images/25-controller-g2-ultra.png)
+
+The ANAN G2 Ultra (G2 MkII) panel has its own microcontroller, connected
+to the G2's Raspberry Pi by a serial line, which reports the knobs and
+buttons and lights the lamps (ANDROMEDA CAT, ported from piHPSDR). There
+are no GPIO lines to set:
+
+- **Serial port** -- leave it empty to use the first of
+  `/dev/serial/by-id/g2-front-9600`, `/dev/serial/by-id/g2-front-115200`,
+  `/dev/ttyAMA1`, `/dev/ttyS3` and `/dev/ttyS7` that exists, as piHPSDR
+  does. A port you type in runs at 9600 baud.
+- Your user needs to be in the `dialout` group to open it
+  (`sudo adduser $USER dialout`, then log out and in again).
+
+The controls are listed by the names printed on the panel. Each dual knob
+is two encoders, inner and outer; the keypad's keys have a function layer
+and a band layer, each its own set of buttons. Out of the box:
+
+- **RX1 AF/AGC**: inner AF Gain, outer AGC Gain. **DRIVE/MULTI**: outer
+  TX Drive. **RIT/ATTN**: inner RIT, outer RF attenuation (push: RIT
+  clear). **MULTI 2**: inner Filter Width. The **VFO** knob tunes VFO A,
+  with piHPSDR's speed-up when it's turned fast.
+- **TUNE**, **MOX**, **2TONE** (Two Tone), **CTUNE**, **A/B** (swap VFOs)
+  and **RIT/XIT** do what they say.
+- Keypad, function layer: Mode +/-, Filter +/-, Band +/-, A>B, B>A, Split,
+  and F1-F3 as SNB, NB and NR. Band layer: 160m to 6m. MULTI 2's push
+  with the panel's shift on: Diversity.
+- Left for you to assign: the RX2 knob, the MULTI knob, ATU, LOCK, and 60m
+  and LF/HF in the band layer.
+
+The lamps show **MOX**, **TUNE**, **2TONE** (the two-tone test -- piHPSDR
+uses this one for PureSignal), **RIT**, **XIT**, **RX1** and **LOCK**.
 
 ## With hpsdr-remote
 

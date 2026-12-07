@@ -59,6 +59,12 @@ sidetone, and TX/RX switching entirely on its own.
   keyer does on its own local speaker/headphone output. Useful when the
   radio has no local audio output of its own, or for remote operation.
 
+**Stuck-key protection**: if the key or paddle contacts stay closed for
+10 seconds while the radio is keyed, hpsdr-rs drops it back to receive,
+in case the key is stuck down. It times the contacts themselves, which
+open between every element of normal sending, so a long over or macro
+with break-in isn't cut short.
+
 ## CW Text Messages
 
 Up to 5 saved messages, each in its own single-line text field (**1**

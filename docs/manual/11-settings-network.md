@@ -87,8 +87,8 @@ streaming), both directly and through TCI Remote Compactor.
   start as soon as it opens (and the client is sent
   `rx_channel_enable:1,0,true` then, as Thetis does).
 - **CW is CWL or CWU**, as Thetis reports it, not plain CW. A client
-  that sends plain `cw` gets the usual sideband for the frequency (CWL
-  below 10 MHz, CWU above), and `cwr` the other one.
+  that sends plain `cw` gets the sideband chosen by **Plain CW from CAT,
+  rigctl and TCI means** (below), and `cwr` the other one.
 - **Changes reach clients at once:** keying MOX, Tune, tuning, changing
   mode, filter, RIT/XIT, split, AGC, volume, squelch, the noise controls,
   TX power or Tune power -- from hpsdr-rs's
@@ -156,6 +156,14 @@ streaming), both directly and through TCI Remote Compactor.
   (about 43 ms at 48 kHz) unless the client asks for a smaller size
   with `audio_stream_samples` (100 to 2048, e.g. 960 for 20 ms), used
   for both the receive audio it gets and the transmit audio asked of it.
+- **Receive audio** goes to each client at a steady 48 kHz. If a break
+  in the stream -- a sample rate change, a client connecting before the
+  radio is started, or a heavily loaded computer -- leaves audio queued
+  up, hpsdr-rs drops the excess once (keeping 40 ms) rather than leaving
+  the client permanently that much behind; the TCI log says
+  `RX audio: dropped N ms of standing delay`. While transmitting, clients
+  are sent silence (not nothing), so there's no click when receive audio
+  resumes.
 - **Mute local audio output while a TCI client is connected** -- hpsdr-rs normally
   streams RX audio to both its own local audio device and TCI at the same
   time. If that local device is *also* independently picked up by your TCI
@@ -315,6 +323,14 @@ ticked, and it can be ticked while the server is running.
 The web client is built into hpsdr-rs when it's built from source with the
 web client built first (`crates/hpsdr-remote/build-web.sh`); without it,
 the page says so.
+
+## Plain CW from CAT, rigctl and TCI
+
+Kenwood CAT's `MD3`, rigctl's `CW` and TCI's `cw` don't say which
+sideband. **Plain CW from CAT, rigctl and TCI means** chooses: **CWU**,
+**CWL**, or **By band** (the default) -- CWL below 10 MHz and CWU from
+10 MHz up. `MD7` and `CWR` select the other sideband, and the mode
+reported back to the client follows the same rule.
 
 ## CAT (Kenwood TS-2000 emulation)
 

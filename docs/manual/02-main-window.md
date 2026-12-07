@@ -213,7 +213,11 @@ as on VFO-A, to change its stored value directly, or use the buttons between the
   VFO A's, while reception continues on VFO A as normal. The box that's
   actually red while transmitting follows whichever VFO is really in use
   -- VFO A normally, VFO B when Split is on -- so the highlight always
-  points at what's really going out over the air. Each band remembers
+  points at what's really going out over the air. So does the spectrum:
+  while transmitting it shows the transmitted signal, and its frequency
+  scale, band edges and hover readout are centred on the real transmit
+  frequency -- VFO B with Split, and including XIT or an FM repeater
+  shift. Each band remembers
   Split and Duplex as you left it there: changing band brings them back
   as they were on the new band, and off on a band you've never used them
   on, so Split left on for a 2m repeater doesn't follow you to 40m. VFO B
@@ -527,7 +531,9 @@ The **Record** button, next to the status badges, saves the RX audio
 you're currently hearing to a WAV file -- exactly what the local speaker
 plays, including Audio Gain and any noise reduction/blanker/AGC settings
 in effect, muted the same way the speaker itself is during transmit. Click
-it again (now labeled **Recording**, in red) to stop.
+it again (now labeled **Recording**, in red) to stop. A recording carries
+on through a sample rate change, into the same file, with a short gap
+while the receiver restarts.
 
 Files land in a `recordings` folder alongside this radio's other saved
 settings -- `~/.config/hpsdr-rs/recordings/` (Linux),
