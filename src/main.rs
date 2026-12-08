@@ -3366,6 +3366,11 @@ struct ExtraReceiver {
     db_high: f32,
     waterfall_db_low: f32,
     waterfall_db_high: f32,
+    /// See ConnectedState::waterfall_auto -- same thing, per extra
+    /// receiver.
+    waterfall_auto: bool,
+    waterfall_auto_span_db: f32,
+    waterfall_auto_tracker: WaterfallAutoTracker,
     waterfall_palette: Palette,
     /// See ConnectedState::spectrum_waterfall_ratio's doc comment --
     /// same thing, per extra receiver instead of shared.
@@ -3674,6 +3679,16 @@ struct ConnectedState {
     db_high: f32,
     waterfall_db_low: f32,
     waterfall_db_high: f32,
+    /// Waterfall "Auto" (Settings -> Spectrum): waterfall_db_low follows
+    /// the noise floor (see WaterfallAutoTracker) and waterfall_db_high
+    /// sits waterfall_auto_span_db above it, so signals keep the same
+    /// contrast on any band, antenna or attenuation. RX only, like
+    /// db_low_auto. Written into the waterfall_db_low/high fields
+    /// themselves, so the band memory and sliders carry on from there
+    /// when it's turned off.
+    waterfall_auto: bool,
+    waterfall_auto_span_db: f32,
+    waterfall_auto_tracker: WaterfallAutoTracker,
     /// Spectrum/waterfall display range while transmitting -- see
     /// Config's field docs for why these are separate from the RX
     /// ones above rather than a fixed offset applied at render time.
@@ -5730,6 +5745,11 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 db_high: cfg.db_high.unwrap_or(-40.0),
                 waterfall_db_low: cfg.waterfall_db_low.unwrap_or(-140.0),
                 waterfall_db_high: cfg.waterfall_db_high.unwrap_or(-60.0),
+                // On for a radio new to hpsdr-rs; a config from before
+                // Auto keeps its hand-set waterfall levels.
+                waterfall_auto: cfg.waterfall_auto.unwrap_or(cfg.waterfall_db_low.is_none()),
+                waterfall_auto_span_db: cfg.waterfall_auto_span_db.unwrap_or(WATERFALL_AUTO_SPAN_DB),
+                waterfall_auto_tracker: WaterfallAutoTracker::default(),
                 tx_db_low: cfg.tx_db_low.unwrap_or(cfg.db_low.unwrap_or(-140.0)),
                 tx_db_high: cfg.tx_db_high.unwrap_or(cfg.db_high.unwrap_or(-40.0) + 60.0),
                 tx_waterfall_db_low: cfg
@@ -7327,6 +7347,15 @@ impl eframe::App for HpsdrApp {
                     };
                     (d.spectrum.clone(), d.meter_db, d.revision)
                 };
+                // Waterfall "Auto" follows the waterfall's own levels, not
+                // the trace's: WDSP's two pixel outputs aren't on the same
+                // scale (a real 40m comparison: the waterfall's noise ~12 dB
+                // below the trace's).
+                let newest_waterfall_row = if connected.waterfall_auto && !transmitting {
+                    connected.spectrum.display.lock().unwrap().waterfall_rows.front().cloned()
+                } else {
+                    None
+                };
 
                 // "Auto" Low (Settings -> Spectrum) -- see
                 // ConnectedState::db_low_auto's doc comment. RX only:
@@ -7344,6 +7373,20 @@ impl eframe::App for HpsdrApp {
                             connected.db_low_auto_smoothed = Some(smoothed);
                             connected.db_low = smoothed.clamp(-180.0, connected.db_high - 1.0);
                         }
+                    }
+                }
+                // Waterfall "Auto" -- see ConnectedState::waterfall_auto.
+                // While transmitting the tracker holds and doesn't look at
+                // the row.
+                if connected.waterfall_auto {
+                    if let Some((low, high)) = connected.waterfall_auto_tracker.levels(
+                        newest_waterfall_row.as_deref().unwrap_or(&[]),
+                        waterfall_data_revision,
+                        transmitting,
+                        connected.waterfall_auto_span_db,
+                    ) {
+                        connected.waterfall_db_low = low;
+                        connected.waterfall_db_high = high;
                     }
                 }
 
@@ -13121,15 +13164,21 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
                                     ui.horizontal(|ui| {
+                                        ui.label("Waterfall");
                                         let mut wlow = connected.waterfall_db_low;
                                         ui.label("Low:");
-                                        if scroll_slider_f32(
-                                            ui,
-                                            &mut connected.slider_scroll_accum,
-                                            &mut wlow,
-                                            -180.0..=0.0,
-                                            2.0,
-                                        ) {
+                                        let changed = ui
+                                            .add_enabled_ui(!connected.waterfall_auto, |ui| {
+                                                scroll_slider_f32(
+                                                    ui,
+                                                    &mut connected.slider_scroll_accum,
+                                                    &mut wlow,
+                                                    -180.0..=0.0,
+                                                    2.0,
+                                                )
+                                            })
+                                            .inner;
+                                        if changed {
                                             connected.waterfall_db_low = wlow;
                                             remember_band_settings(
                                                 &mut connected.band_memory,
@@ -13142,6 +13191,28 @@ impl eframe::App for HpsdrApp {
                                                 current_mode,
                                             );
                                             settings_changed = true;
+                                        }
+                                        if ui
+                                            .selectable_label(connected.waterfall_auto, "Auto")
+                                            .on_hover_text(WATERFALL_AUTO_HOVER)
+                                            .clicked()
+                                        {
+                                            connected.waterfall_auto = !connected.waterfall_auto;
+                                            connected.waterfall_auto_tracker = WaterfallAutoTracker::default();
+                                            settings_changed = true;
+                                        }
+                                        if connected.waterfall_auto {
+                                            ui.label("Span:");
+                                            if scroll_slider_f32(
+                                                ui,
+                                                &mut connected.slider_scroll_accum,
+                                                &mut connected.waterfall_auto_span_db,
+                                                WATERFALL_AUTO_SPAN_RANGE,
+                                                2.0,
+                                            ) {
+                                                settings_changed = true;
+                                            }
+                                            return;
                                         }
                                         let mut whigh = connected.waterfall_db_high;
                                         ui.label("High:");
@@ -15211,6 +15282,8 @@ impl eframe::App for HpsdrApp {
                                 spectrum_zoom: rx.spectrum_zoom,
                                 spectrum_pan: rx.spectrum_pan,
                                 db_low_auto: rx.db_low_auto,
+                                waterfall_auto: rx.waterfall_auto,
+                                waterfall_auto_span_db: Some(rx.waterfall_auto_span_db),
                                 rit_enabled: rx.rit_enabled,
                                 rit_offset_hz: rx.rit_offset_hz,
                             }
@@ -15283,6 +15356,8 @@ impl eframe::App for HpsdrApp {
                         cw_paddle_keys: Some(connected.cw_paddle_keys),
                         db_low: Some(connected.db_low),
                         db_low_auto: Some(connected.db_low_auto),
+                        waterfall_auto: Some(connected.waterfall_auto),
+                        waterfall_auto_span_db: Some(connected.waterfall_auto_span_db),
                         db_high: Some(connected.db_high),
                         waterfall_db_low: Some(connected.waterfall_db_low),
                         waterfall_db_high: Some(connected.waterfall_db_high),
@@ -16164,6 +16239,110 @@ const AUTO_DB_LOW_MIN_EDGE_EXCLUDE: usize = 4;
 /// floor quietly settles in over a few seconds" than "the display is
 /// visibly moving".
 const AUTO_DB_LOW_SMOOTHING_ALPHA: f32 = 0.01;
+
+/// Waterfall "Auto" (Settings -> Spectrum): the noise floor it follows
+/// is this percentile of the newest waterfall row's levels (edges excluded, as Auto
+/// Low's). Not the minimum (Thetis's Waterfall AGC), which dips on single
+/// quiet bins and leaves the noise too bright, nor the average
+/// (piHPSDR's), which strong signals pull up, sinking weak ones into the
+/// black on a busy band: a low percentile stays on the floor either way.
+const WATERFALL_AUTO_PERCENTILE: f32 = 0.20;
+/// Low sits this far below that floor, so the noise shows as a dark,
+/// textured background rather than flat black. Matches a real hand-set
+/// 40m waterfall (Ocean, Low -122, High -105): its noise sat ~4.5 dB
+/// above Low.
+const WATERFALL_AUTO_BELOW_FLOOR_DB: f32 = 4.0;
+/// High is Low plus this (the default span; the High slider sets it
+/// while Auto is on): smaller for more contrast on weak signals, bigger
+/// so strong ones don't all look the same.
+/// 20 dB: that same hand-set waterfall used 17 dB, signals white ~12 dB
+/// above the noise. (50 dB, piHPSDR's 55 less its 5, left a 40m
+/// waterfall almost black.)
+const WATERFALL_AUTO_SPAN_DB: f32 = 20.0;
+const WATERFALL_AUTO_SPAN_RANGE: std::ops::RangeInclusive<f32> = 10.0..=80.0;
+const WATERFALL_AUTO_HOVER: &str = "Follow the noise floor: Low sits just below it and High \
+     Span above it, so signals keep the same contrast on any band. A smaller Span \
+     makes weak signals stand out more.";
+/// The floor settles with this time constant, so the colours don't
+/// flicker with every update...
+const WATERFALL_AUTO_TAU_S: f32 = 3.0;
+/// ...and with this one when it's moved more than
+/// WATERFALL_AUTO_FAST_DB (a band or antenna change), so it doesn't take
+/// several seconds to catch up.
+const WATERFALL_AUTO_FAST_TAU_S: f32 = 0.3;
+const WATERFALL_AUTO_FAST_DB: f32 = 10.0;
+/// Not followed while transmitting, or for this long after: the receiver
+/// sees the transmitter, or nothing, and the floor would jump.
+const WATERFALL_AUTO_HOLD_AFTER_TX: Duration = Duration::from_secs(1);
+
+/// The noise floor a waterfall row shows: WATERFALL_AUTO_PERCENTILE of its
+/// levels, edges excluded. None with too few finite bins.
+fn waterfall_floor_estimate(row: &[f32]) -> Option<f32> {
+    let n = row.len();
+    let edge = (n / AUTO_DB_LOW_EDGE_EXCLUDE_FRACTION).max(AUTO_DB_LOW_MIN_EDGE_EXCLUDE);
+    if n <= edge * 2 {
+        return None;
+    }
+    let mut levels: Vec<f32> = row[edge..n - edge].iter().copied().filter(|v| v.is_finite()).collect();
+    if levels.len() < 8 {
+        return None;
+    }
+    let k = ((levels.len() - 1) as f32 * WATERFALL_AUTO_PERCENTILE) as usize;
+    let (_, floor, _) = levels.select_nth_unstable_by(k, f32::total_cmp);
+    Some(*floor)
+}
+
+/// Waterfall "Auto"'s state: the smoothed noise floor, taken in once for
+/// each new spectrum (not on every repaint). Runtime only.
+#[derive(Default)]
+struct WaterfallAutoTracker {
+    floor: Option<f32>,
+    revision: Option<u64>,
+    updated: Option<Instant>,
+    hold_until: Option<Instant>,
+}
+
+impl WaterfallAutoTracker {
+    /// Takes in `row` if it's new (`revision`) and not transmitting, and
+    /// returns the waterfall's (Low, High) for `span_db`, or None until
+    /// there's a floor.
+    fn levels(&mut self, row: &[f32], revision: u64, transmitting: bool, span_db: f32) -> Option<(f32, f32)> {
+        let now = Instant::now();
+        if transmitting {
+            self.hold_until = Some(now + WATERFALL_AUTO_HOLD_AFTER_TX);
+        } else if self.hold_until.is_some_and(|t| now < t) {
+        } else if self.revision != Some(revision) {
+            self.revision = Some(revision);
+            if let Some(raw) = waterfall_floor_estimate(row) {
+                let floor = match self.floor {
+                    None => raw,
+                    Some(prev) => {
+                        // From the last update before a hold: no time
+                        // passes for it, so it doesn't snap afterwards.
+                        let dt = match (self.updated, self.hold_until) {
+                            (Some(at), None) => now.duration_since(at).as_secs_f32().min(1.0),
+                            _ => 0.0,
+                        };
+                        let tau = if (raw - prev).abs() > WATERFALL_AUTO_FAST_DB {
+                            WATERFALL_AUTO_FAST_TAU_S
+                        } else {
+                            WATERFALL_AUTO_TAU_S
+                        };
+                        prev + (1.0 - (-dt / tau).exp()) * (raw - prev)
+                    }
+                };
+                self.floor = Some(floor);
+                self.updated = Some(now);
+                self.hold_until = None;
+            }
+        }
+        let span = span_db.clamp(*WATERFALL_AUTO_SPAN_RANGE.start(), *WATERFALL_AUTO_SPAN_RANGE.end());
+        self.floor.map(|f| {
+            let low = (f - WATERFALL_AUTO_BELOW_FLOOR_DB).clamp(-180.0, -span);
+            (low, low + span)
+        })
+    }
+}
 
 /// Draggable divider between the spectrum and waterfall displays.
 /// Updates `ratio` (spectrum's share of their combined height, see
@@ -18428,16 +18607,29 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
     // stays fully on-screen) and by the passband overlay drawn below.
     let passband = spectrum::passband_for(current_mode, current_width);
     let current_gain = rx.spectrum.gain();
+    let (spectrum_row, waterfall_data_revision, newest_waterfall_row) = {
+        let d = rx.spectrum.display.lock().unwrap();
+        // See the main receiver's newest_waterfall_row.
+        let newest = if rx.waterfall_auto { d.waterfall_rows.front().cloned() } else { None };
+        (d.spectrum.clone(), d.revision, newest)
+    };
+    // Waterfall "Auto" -- see ConnectedState::waterfall_auto. This
+    // receiver never transmits, but it hears the transmitter.
+    if rx.waterfall_auto {
+        let transmitting = rx.mox.load(Ordering::Relaxed) || rx.radio_keyed.load(Ordering::Relaxed);
+        let span = rx.waterfall_auto_span_db;
+        if let Some((low, high)) =
+            rx.waterfall_auto_tracker.levels(newest_waterfall_row.as_deref().unwrap_or(&[]), waterfall_data_revision, transmitting, span)
+        {
+            rx.waterfall_db_low = low;
+            rx.waterfall_db_high = high;
+        }
+    }
     let db_low = rx.db_low;
     let db_high = rx.db_high;
     let wf_db_low = rx.waterfall_db_low;
     let wf_db_high = rx.waterfall_db_high;
     let palette = rx.waterfall_palette;
-
-    let (spectrum_row, waterfall_data_revision) = {
-        let d = rx.spectrum.display.lock().unwrap();
-        (d.spectrum.clone(), d.revision)
-    };
 
     // "Auto" Low -- see ConnectedState::db_low_auto's doc comment (no TX
     // case to gate on here -- extra receivers never transmit).
@@ -19664,13 +19856,33 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
                 }
             });
             ui.horizontal(|ui| {
+                ui.label("Waterfall");
                 let mut wlow = rx.waterfall_db_low;
                 ui.label("Low:");
-                if scroll_slider_f32(ui, &mut rx.slider_scroll_accum, &mut wlow, -180.0..=0.0, 2.0) {
+                let changed = ui
+                    .add_enabled_ui(!rx.waterfall_auto, |ui| {
+                        scroll_slider_f32(ui, &mut rx.slider_scroll_accum, &mut wlow, -180.0..=0.0, 2.0)
+                    })
+                    .inner;
+                if changed {
                     rx.waterfall_db_low = wlow;
                     let (a, b, c, d) = (rx.db_low, rx.db_high, rx.waterfall_db_low, rx.waterfall_db_high);
                     remember_band_settings(&mut rx.band_memory, None, freq_hz, a, b, c, d, agc_params.mode);
                     rx.settings_dirty.store(true, Ordering::Relaxed);
+                }
+                if ui.selectable_label(rx.waterfall_auto, "Auto").on_hover_text(WATERFALL_AUTO_HOVER).clicked() {
+                    rx.waterfall_auto = !rx.waterfall_auto;
+                    rx.waterfall_auto_tracker = WaterfallAutoTracker::default();
+                    rx.settings_dirty.store(true, Ordering::Relaxed);
+                }
+                if rx.waterfall_auto {
+                    ui.label("Span:");
+                    let mut span = rx.waterfall_auto_span_db;
+                    if scroll_slider_f32(ui, &mut rx.slider_scroll_accum, &mut span, WATERFALL_AUTO_SPAN_RANGE, 2.0) {
+                        rx.waterfall_auto_span_db = span;
+                        rx.settings_dirty.store(true, Ordering::Relaxed);
+                    }
+                    return;
                 }
                 let mut whigh = rx.waterfall_db_high;
                 ui.label("High:");
@@ -20128,6 +20340,11 @@ fn spawn_extra_receiver(
         db_high: saved.map(|s| s.db_high).unwrap_or(-40.0),
         waterfall_db_low: saved.map(|s| s.waterfall_db_low).unwrap_or(-140.0),
         waterfall_db_high: saved.map(|s| s.waterfall_db_high).unwrap_or(-60.0),
+        // On for a new receiver; one saved before Auto keeps its levels
+        // (serde defaults the missing field to false).
+        waterfall_auto: saved.is_none_or(|s| s.waterfall_auto),
+        waterfall_auto_span_db: saved.and_then(|s| s.waterfall_auto_span_db).unwrap_or(WATERFALL_AUTO_SPAN_DB),
+        waterfall_auto_tracker: WaterfallAutoTracker::default(),
         waterfall_palette: saved.map(|s| s.waterfall_palette).unwrap_or(Palette::Ocean),
         spectrum_waterfall_ratio: saved.map(|s| s.spectrum_waterfall_ratio).unwrap_or(150.0 / 350.0),
         waterfall_enabled: saved.map(|s| s.waterfall_enabled).unwrap_or(true),
@@ -21017,6 +21234,33 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Waterfall Auto follows the noise floor, not the signals: a busy
+    /// band (a third of the bins 60 dB up) leaves it on the floor, where
+    /// the average would have risen 20 dB; edges and NaNs are ignored.
+    #[test]
+    fn waterfall_auto_follows_the_floor() {
+        let mut row: Vec<f32> = (0..1000).map(|i| -130.0 + (i % 7) as f32 * 0.5).collect();
+        for v in row.iter_mut().skip(100).step_by(3) {
+            *v = -70.0;
+        }
+        row[0] = -200.0;
+        row[999] = -200.0;
+        row[500] = f32::NAN;
+        let floor = waterfall_floor_estimate(&row).unwrap();
+        assert!((-130.5..=-128.0).contains(&floor), "{floor}");
+
+        let mut t = WaterfallAutoTracker::default();
+        let (low, high) = t.levels(&row, 1, false, 50.0).unwrap();
+        assert_eq!((low, high), (floor - WATERFALL_AUTO_BELOW_FLOOR_DB, floor - WATERFALL_AUTO_BELOW_FLOOR_DB + 50.0));
+        // Transmitting: held, whatever the row shows.
+        let loud = vec![-20.0; 1000];
+        assert_eq!(t.levels(&loud, 2, true, 50.0), Some((low, high)));
+        assert_eq!(t.levels(&loud, 3, false, 50.0), Some((low, high)), "held after TX");
+        // The span is kept in range.
+        assert_eq!(t.levels(&row, 3, false, 5.0).map(|(l, h)| h - l), Some(10.0));
+        assert!(waterfall_floor_estimate(&[-100.0; 10]).is_none());
+    }
 
     /// A right-click finds the notch under it (inside its width, or a few
     /// pixels from a narrow one's centre, nearest first); a new notch

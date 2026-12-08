@@ -66,6 +66,15 @@ pub struct Config {
     /// falls back to on -- the default for this feature.
     #[serde(default)]
     pub db_low_auto: Option<bool>,
+    /// Waterfall "Auto" -- see ConnectedState::waterfall_auto's doc
+    /// comment (main.rs). Missing = on for a new radio, off for a config
+    /// saved before it existed (it has hand-set waterfall levels).
+    #[serde(default)]
+    pub waterfall_auto: Option<bool>,
+    /// Its span (High above Low) in dB. Missing = main.rs's
+    /// WATERFALL_AUTO_SPAN_DB.
+    #[serde(default)]
+    pub waterfall_auto_span_db: Option<f32>,
     pub waterfall_db_low: Option<f32>,
     pub waterfall_db_high: Option<f32>,
     pub waterfall_palette: Option<Palette>,
@@ -946,6 +955,12 @@ pub struct ExtraReceiverConfig {
     /// receiver's own.
     #[serde(default = "default_db_low_auto")]
     pub db_low_auto: bool,
+    /// See Config::waterfall_auto/waterfall_auto_span_db -- same thing,
+    /// this receiver's own.
+    #[serde(default)]
+    pub waterfall_auto: bool,
+    #[serde(default)]
+    pub waterfall_auto_span_db: Option<f32>,
     /// See Config::rit_enabled's doc comment -- same thing, this
     /// receiver's own. No XIT here -- extra receivers never transmit.
     #[serde(default)]
