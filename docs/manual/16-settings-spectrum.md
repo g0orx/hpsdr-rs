@@ -70,6 +70,23 @@ While **Auto** is on, the **Low** slider is disabled -- turn **Auto** off
 to set it manually
 again. RX only; the TX range below is unaffected.
 
+**Auto**, next to the waterfall **Low** slider, sets the waterfall's
+contrast for you: **Low** follows the noise floor and **High** stays a
+fixed **Span** above it, so signals look the same on any band, antenna or
+attenuation. The floor is taken as the level 20% of the waterfall's newest line is below
+(a few bins at each edge left out), so a busy band full of strong signals
+doesn't pull it up, and **Low** sits 4 dB under it, leaving the noise a
+dark, textured background. It settles over a few seconds, and in well
+under a second after a big change such as a new band. While **Auto** is
+on, the **Low** slider shows the level it's following and **High** is
+replaced by **Span** (10 to 80 dB, 20 to start with): a smaller span
+makes weak signals stand out more, a bigger one keeps strong signals from
+all looking the same. **On by default** for a radio new to hpsdr-rs; a
+radio set up before it keeps its own levels until you turn it on. It isn't followed while
+transmitting, or for a second after, and turning it off leaves the
+sliders where it had them. Extra receivers have their own, in their
+Settings → Spectrum.
+
 ## Waterfall palette
 
 Four color palettes: **Fire, Ocean, Classic, Grayscale**. Pick whichever is
