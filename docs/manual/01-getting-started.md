@@ -1,4 +1,4 @@
-[Index](README.md) | [Main Window →](02-main-window.md)
+[← Quick Start](00-quick-start.md) | [Index](README.md) | [Main Window →](02-main-window.md)
 
 # Getting Started
 
@@ -151,4 +151,4 @@ getting back.
 
 ---
 
-[Index](README.md) | [Main Window →](02-main-window.md)
+[← Quick Start](00-quick-start.md) | [Index](README.md) | [Main Window →](02-main-window.md)

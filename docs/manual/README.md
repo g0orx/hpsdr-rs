@@ -6,6 +6,7 @@ from source and project status, see the [top-level README](../../README.md).
 
 ## Contents
 
+0. [Quick Start](00-quick-start.md) -- the two ways to set up: hpsdr-rs on your computer with any radio (a G2 included), or on an ANAN G2's own Pi; and what to check when a radio is found but sends no signal
 1. [Getting Started](01-getting-started.md) -- installing, launching, discovering and connecting to a radio
 2. [Main Window](02-main-window.md) -- tuning, VFO A/B and Split, bands/modes, PTT, spectrum/waterfall, S-meter
 3. [Extra Receivers](03-extra-receivers.md) -- adding independent receiver windows

@@ -9,6 +9,9 @@ An ANAN G2 can be used in two ways:
   talks to the radio's FPGA directly through its XDMA (PCIe) driver, as
   piHPSDR does. This is what this page is mostly about.
 
+Run hpsdr-rs in one place or the other, not both: see
+[Quick Start](00-quick-start.md) for the two set-ups side by side.
+
 The XDMA support is ported from piHPSDR's Saturn code (Laurence Barker
 G8NJJ, Rick Koch N1GP, Christoph van Wüllen DL1YCF). Receive and transmit
 have been tried on real G2s with their owners.
