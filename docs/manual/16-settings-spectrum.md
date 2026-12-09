@@ -87,6 +87,18 @@ transmitting, or for a second after, and turning it off leaves the
 sliders where it had them. Extra receivers have their own, in their
 Settings → Spectrum.
 
+## Update rates
+
+**Spectrum rate** sets how many times a second the spectrum trace is
+updated, and **Waterfall rate** how many lines a second the waterfall
+adds: each 1 to 30, 10 to start with. They're independent, so you can
+have, say, a lively trace at 20 a second over a waterfall that moves
+slowly at 5 and shows more time. A faster waterfall scrolls faster, so
+it covers less time on screen. Faster rates use more CPU, which matters
+most on a Raspberry Pi. They apply to the main receiver, every extra
+receiver and the TX spectrum, and are saved per radio. The web client
+and hpsdr-remote choose their own rates.
+
 ## Waterfall palette
 
 Four color palettes: **Fire, Ocean, Classic, Grayscale**. Pick whichever is

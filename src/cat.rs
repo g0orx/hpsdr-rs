@@ -1217,6 +1217,7 @@ mod tests {
             waterfall_rows: VecDeque::new(),
             meter_db: -73.0, // S9, matches piHPSDR's SM formula's reference point
             revision: 0,
+            waterfall_revision: 0,
         }));
         let mox = Arc::new(AtomicBool::new(false));
         let rit_enabled = Arc::new(AtomicBool::new(false));
