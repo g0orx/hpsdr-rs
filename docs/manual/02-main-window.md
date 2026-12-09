@@ -2,9 +2,9 @@
 
 # Main Window
 
-![Main window overview: 20m with CTUN on, the spectrum and waterfall
-across the band, the S-meter, and Settings..., Add Receiver, Power and
-Stop at the top](images/02-main-window-overview.png)
+![Main window overview: 40m LSB, the spectrum and waterfall across the
+band with its edges at 7.000 and 7.300 MHz in orange, the S-meter, and
+Settings..., Add Receiver, Power and Stop at the top](images/02-main-window-overview.png)
 
 ## Frequency display and tuning
 
@@ -622,7 +622,7 @@ shows the **Mic level** and **ALC** readouts.
 into a real antenna.** See the [top-level README](../../README.md) for the
 project's current TX verification status.
 
-![Transmitting on 20m: MOX ON, TUNE ON and TRANSMITTING, VFO A in red,
+![Transmitting on 40m: MOX ON, TUNE ON and TRANSMITTING, VFO A in red,
 the power meter in place of the S-meter, and the spectrum showing Tune's
 tone in the red TX filter](images/02-tx-active.png)
 
