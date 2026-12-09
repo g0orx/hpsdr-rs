@@ -609,8 +609,8 @@ In **FM**, the transmit row also has:
 Each band remembers its own Shift and CTCSS tone as you left it there,
 like Split.
 
-![A 2m repeater on the 144MHz transverter band: VFO A on 145.625 MHz, FM,
-Shift - with a 600 kHz offset, CTCSS 88.5 Hz and TX 145.025000, with PA OFF
+![A 2m repeater on the 2m transverter band: VFO A on 145.625 MHz, FM,
+Shift - with a 600 kHz offset, CTCSS 82.5 Hz and TX 145.025000, with PA OFF
 beside MOX](images/02-fm-repeater.png)
 
 With transmit enabled, the **Mic gain**, **TCI TX gain** and **TX Power**
