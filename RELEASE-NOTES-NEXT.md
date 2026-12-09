@@ -1,0 +1,16 @@
+## Receive
+
+- **Waterfall Auto** (Settings → Spectrum, and in each extra receiver's settings): the waterfall's Low follows the noise floor and High stays a set **Span** above it (20 dB to start with), so signals keep the same contrast on any band, antenna or attenuation, from 160m to QO-100. The floor is the level 20% of the waterfall is below, so a busy band full of strong signals doesn't push the weak ones into the black. It settles over a few seconds, catches up quickly after a band change, and holds while transmitting. On by default for a radio new to hpsdr-rs; a radio already set up keeps its own waterfall levels until you click **Auto**.
+
+## Windows
+
+- The installer now allows hpsdr-rs through Windows Firewall, on every network profile, as Thetis's installer does. Before, if the "allow access" prompt the first time hpsdr-rs ran was cancelled, or the cable to the radio counted as a Public network, a Protocol 2 radio such as an ANAN-8000DLE was found but none of its receive data got through.
+
+## General
+
+- If a radio is started but nothing arrives from it, **No data from the radio** shows under the spectrum after 3 seconds, with what to check, and the log says which of the radio's ports did answer (Protocol 2), so a firewall is easy to tell from a network problem.
+
+## Manual
+
+- New **Quick Start** chapter: the two ways to set up -- hpsdr-rs on your computer with any radio (an ANAN G2 running p2app included), or on a G2's own Raspberry Pi in place of p2app, not both -- with a diagram of each, and what to check when a radio is found but no signal arrives (Windows Firewall, two network connections on one network, VPN).
+- The ANAN G2 chapter and the G2 Ultra front panel now have screenshots.
