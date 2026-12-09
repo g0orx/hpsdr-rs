@@ -4,6 +4,8 @@
 
 - **Spectrum rate and Waterfall rate** (Settings → Spectrum): how many times a second the spectrum trace updates and how many lines a second the waterfall adds, each 1 to 30 (10 as before), set separately, for every receiver and the TX spectrum. The spectrum's frames are now evenly timed at the rate set: before, 10 a second came out as about 9.4.
 
+- **Transverter band edges**: with a transverter selected, the spectrum shows only that transverter's band edges. Before, the HF band its IF sits in showed its edges too (10m's on a 2m transverter with a 28 MHz IF), and without a transverter, every transverter's edges showed on the band holding its IF.
+
 ## Transmit
 
 - **Tune Power is now in watts** (Settings → TX), as in Thetis: TUNE and TWO TONE transmit at that power whatever TX Power is set to, instead of a percentage of it. It can be changed while tuning, and TCI's `tune_drive` sets it as a percentage of Max TX Power. A radio starts at a tenth of Max TX Power (10 W on a 100 W radio, 1 W on a Hermes Lite 2); the old percentage isn't carried over, so **check Tune Power before you next tune**. On a Pluto it's in dB, as its TX Drive.
