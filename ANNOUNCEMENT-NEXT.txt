@@ -35,6 +35,9 @@ General
 - If a radio is started but nothing arrives from it, "No data from the
   radio" shows below the S-meter, with what to check.
 - The Light theme is easier to read: black text, in a heavier font.
+- Stop is now beside Power, and Settings... is larger.
+- The VFOs' last 3 digits (the Hz) are smaller, so the MHz and kHz
+  stand out.
 
 Manual
 - A new Quick Start chapter: hpsdr-rs runs on one computer, either your
