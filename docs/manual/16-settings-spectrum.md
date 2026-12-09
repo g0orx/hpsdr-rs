@@ -28,6 +28,8 @@ as GNOME and KDE; on a Linux desktop that doesn't, it stays dark). It
 changes every window -- the main window, extra receivers, Settings and
 Discovery -- but the spectrum, waterfall and meters stay dark in both, so
 signals look the same.
+For easy reading, Light uses black text in a heavier font (Ubuntu Medium,
+built in) than Dark's thin one.
 Like UI Scale, it's kept for next time on this computer.
 
 ## Layout
