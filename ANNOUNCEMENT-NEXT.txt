@@ -32,6 +32,7 @@ Transmit
 General
 - If a radio is started but nothing arrives from it, "No data from the
   radio" shows below the S-meter, with what to check.
+- The Light theme is easier to read: black text, in a heavier font.
 
 Manual
 - A new Quick Start chapter: hpsdr-rs runs on one computer, either your
