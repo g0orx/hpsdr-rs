@@ -4,7 +4,7 @@
 
 ## Windows
 
-- The installer now allows hpsdr-rs through Windows Firewall, on every network profile, as Thetis's installer does. Before, if the "allow access" prompt the first time hpsdr-rs ran was cancelled, or the cable to the radio counted as a Public network, a Protocol 2 radio such as an ANAN-8000DLE was found but none of its receive data got through.
+- The installer now allows hpsdr-rs through Windows Firewall, on every network profile, as Thetis's installer does. Before, if the "allow access" prompt the first time hpsdr-rs ran was cancelled, or the cable to the radio counted as a Public network, a Protocol 2 radio such as an ANAN-8000DLE was found but none of its receive data got through. Installing this version over an older one adds the rule (it shows as **hpsdr-rs**, Profile **All**, in Windows Defender Firewall's Inbound Rules); uninstalling removes it. Thanks to the user who reported it and confirmed the cause.
 
 ## General
 
