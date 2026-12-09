@@ -8,7 +8,7 @@
 
 ## General
 
-- If a radio is started but nothing arrives from it, **No data from the radio** shows under the spectrum after 3 seconds, with what to check, and the log says which of the radio's ports did answer (Protocol 2), so a firewall is easy to tell from a network problem.
+- If a radio is started but nothing arrives from it, **No data from the radio** shows in red below the S-meter after 3 seconds, with what to check, and the log says which of the radio's ports did answer (Protocol 2), so a firewall is easy to tell from a network problem.
 
 ## Manual
 

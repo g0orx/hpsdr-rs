@@ -743,6 +743,19 @@ Below the meter:
   network receive buffer, but by default Raspberry Pi OS allows only about
   208 KB (the log says what it got). `sudo sysctl -w
   net.core.rmem_max=1048576` raises that limit until the next reboot.
+- **No data from the radio** -- shown in red when a network radio has
+  been started but nothing at all has arrived from it for 3 seconds. The
+  radio was found, so it's on the network, but its receive data isn't
+  getting through. The usual cause is a firewall: a Protocol 2 radio
+  (ANAN, a G2 running p2app) sends its receive data from ports that
+  hpsdr-rs never sends to, which a firewall treats as new incoming
+  traffic. The Windows installer allows hpsdr-rs through Windows Firewall
+  for every network profile (from the release after 0.17.0); otherwise, or
+  with another firewall, allow hpsdr-rs for both private and public
+  networks. Also check for a second network connection on the same
+  network, such as Wi-Fi as well as a cable, or a VPN. For a Protocol 2
+  radio the log says which of the radio's ports did answer. See
+  [Quick Start: Found, but no signal](00-quick-start.md#found-but-no-signal).
 - **Settings...** opens the [Settings window](11-settings-network.md).
 - **Add Receiver (n/max)** adds another independent receiver window (see
   [Extra Receivers](03-extra-receivers.md)) -- hidden once you've reached

@@ -9423,7 +9423,7 @@ fn p2_receiver_loop(
 }
 
 /// How long after Start with no receive data before it's reported
-/// (p2_receiver_loop's log, and the warning under the spectrum).
+/// (p2_receiver_loop's log, and the warning below the S-meter).
 pub const NO_RX_DATA_AFTER: Duration = Duration::from_secs(3);
 
 /// p2_receiver_loop: no receive data yet. See its `started` comment.

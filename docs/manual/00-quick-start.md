@@ -94,7 +94,7 @@ Signs of a mix-up:
 
 If Discover finds the radio but after **Start** the spectrum stays empty
 and there's no sound, the radio's data isn't reaching hpsdr-rs: after a
-few seconds **No data from the radio** shows in red under the spectrum,
+few seconds **No data from the radio** shows in red below the S-meter,
 and the log says which of the radio's ports did answer.
 Discovery works with a reply to what hpsdr-rs sent, but a Protocol 2
 radio (ANAN, G2 with p2app) sends its receive data from other ports,

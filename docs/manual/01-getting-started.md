@@ -13,9 +13,15 @@ cargo run --release
 
 ### On Windows
 
-Install the `.msi`; hpsdr-rs is then in the Start Menu. It has no console
-window, so everything it would print -- status lines, warnings, and the
-reason if it stops -- goes to a log file instead:
+Install the `.msi`; hpsdr-rs is then in the Start Menu. The installer
+also allows hpsdr-rs through Windows Firewall, on every network profile,
+so a radio's receive data isn't blocked; uninstalling removes that rule.
+(The 0.17.0 installer and older ones didn't: Windows asked the first
+time hpsdr-rs ran, and if that was cancelled a radio was found but sent
+no signal. See [Quick Start: Found, but no signal](00-quick-start.md#found-but-no-signal).)
+
+hpsdr-rs has no console window, so everything it would print -- status
+lines, warnings, and the reason if it stops -- goes to a log file instead:
 `%APPDATA%\hpsdr-rs\hpsdr-rs.log` (type that into the Win+R box to open
 the folder). The previous run's log is kept as `hpsdr-rs.prev.log`. The
 log only gets its first lines once you connect to a radio, so an empty
