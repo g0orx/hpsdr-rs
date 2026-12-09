@@ -18,6 +18,8 @@
 
 - If a radio is started but nothing arrives from it, **No data from the radio** shows in red below the S-meter after 3 seconds, with what to check, and the log says which of the radio's ports did answer (Protocol 2), so a firewall is easy to tell from a network problem.
 - **Light theme easier to read**: its text is now black instead of grey, in Ubuntu Medium (built in) instead of egui's thin Ubuntu Light. The Dark theme is unchanged.
+- **Stop is beside Power**, and **Settings...** is larger, at the top of the main window.
+- **The VFOs' last 3 digits (the Hz) are smaller**, so the MHz and kHz stand out, as on many radios. Scrolling over any digit still steps it.
 
 ## Manual
 
