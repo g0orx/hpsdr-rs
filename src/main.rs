@@ -4324,6 +4324,12 @@ struct ConnectedState {
     /// on some systems -- this says which of the two it is.
     stutter_seen: (u64, u64),
     stutter_warning_until: Option<Instant>,
+    /// Since when the session has had no packets at all from a network
+    /// radio (None once any arrive). After radio::NO_RX_DATA_AFTER, the
+    /// stutter row says so. REAL REPORT (2026-12-08, ANAN-8000DLE on
+    /// Windows 11): discovered and started, then an empty spectrum and no
+    /// hint why -- Windows Firewall was the suspect.
+    no_rx_data_since: Option<Instant>,
     /// When the last rise was logged (at most every 5 s).
     stutter_logged_at: Option<Instant>,
     /// Settings -> About's link statistics: counted from here (connect,
@@ -5971,6 +5977,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 tx_fifo_warning_until: None,
                 stutter_seen: (0, 0),
                 stutter_warning_until: None,
+                no_rx_data_since: None,
                 stutter_logged_at: None,
                 stutter_since: Instant::now(),
                 stutter_base: (0, 0, 0),
@@ -10456,7 +10463,42 @@ impl eframe::App for HpsdrApp {
                             connected.stutter_seen = (lost, gaps);
                         }
                         let fifo_showing = connected.tx_fifo_warning_until.is_some_and(|u| Instant::now() < u);
-                        if !fifo_showing {
+                        // No packets at all from a network radio (see
+                        // ConnectedState::no_rx_data_since).
+                        let network_radio = matches!(connected.device.protocol, 1 | 2)
+                            && !connected.device.is_saturn_xdma()
+                            && !matches!(
+                                connected.device.board,
+                                Boards::Ozy | Boards::Rx888 | Boards::RtlSdr | Boards::MsiSdr | Boards::Pluto
+                            );
+                        if network_radio && connected.session.received_packets.load(Ordering::Relaxed) == 0 {
+                            connected.no_rx_data_since.get_or_insert_with(Instant::now);
+                        } else {
+                            connected.no_rx_data_since = None;
+                        }
+                        let no_rx_data =
+                            connected.no_rx_data_since.is_some_and(|t| t.elapsed() >= radio::NO_RX_DATA_AFTER);
+                        if !no_rx_data && connected.no_rx_data_since.is_some() {
+                            ui.ctx().request_repaint_after(Duration::from_millis(500));
+                        }
+                        if no_rx_data && !fifo_showing {
+                            ui.painter().text(
+                                fifo_row_rect.left_center(),
+                                egui::Align2::LEFT_CENTER,
+                                "No data from the radio",
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                readable(ui, egui::Color32::from_rgb(255, 60, 60)),
+                            );
+                            fifo_row_resp.clone().on_hover_text(
+                                "The radio was found, but none of its receive data is arriving.\n\n\
+                                 The usual cause is a firewall: on Windows, open Windows Security -> \
+                                 Firewall & network protection -> Allow an app through firewall, and \
+                                 tick hpsdr-rs for both Private and Public. Also check for a second \
+                                 network connection on the same network (Wi-Fi as well as a cable), \
+                                 or a VPN.\n\nThe log says which of the radio's ports did answer.",
+                            );
+                        }
+                        if !fifo_showing && !no_rx_data {
                             if let Some(until) = connected.stutter_warning_until {
                                 if Instant::now() < until {
                                     let text = match (lost > 0, gaps > 0) {

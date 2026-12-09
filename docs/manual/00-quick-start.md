@@ -93,13 +93,17 @@ Signs of a mix-up:
 ## Found, but no signal
 
 If Discover finds the radio but after **Start** the spectrum stays empty
-and there's no sound, the radio's data isn't reaching hpsdr-rs.
+and there's no sound, the radio's data isn't reaching hpsdr-rs: after a
+few seconds **No data from the radio** shows in red under the spectrum,
+and the log says which of the radio's ports did answer.
 Discovery works with a reply to what hpsdr-rs sent, but a Protocol 2
 radio (ANAN, G2 with p2app) sends its receive data from other ports,
 which the computer can treat as new incoming traffic and block. Check:
 
-- **Windows Firewall.** The first time hpsdr-rs runs, Windows asks
-  whether to allow it; if that was cancelled, it's blocked. In Windows
+- **Windows Firewall.** The installer allows hpsdr-rs through Windows
+  Firewall (from the release after 0.17.0). With an older installer,
+  Windows asks the first time hpsdr-rs runs whether to allow it; if that
+  was cancelled, it's blocked. In Windows
   Security → **Firewall & network protection** → **Allow an app through
   firewall**, make sure **hpsdr-rs** is ticked for both **Private** and
   **Public**: the cable to the radio is often a network Windows calls

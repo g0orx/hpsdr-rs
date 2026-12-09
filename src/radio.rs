@@ -9248,10 +9248,27 @@ fn p2_receiver_loop(
     // connection): status (1025) and mic (1026) packets arrived but no IQ
     // (1035+) -- which this showed at once.
     let mut ports_seen: Option<Vec<u16>> = std::env::var_os("HPSDR_P2_DEBUG").map(|_| Vec::new());
+    // No receive data 3 s after Start: say so in the log, with the ports
+    // that did send something. REAL REPORT (2026-12-08, ANAN-8000DLE,
+    // Windows 11, Thetis fine on the same PC): discovered, started, and
+    // then nothing in the log at all. Windows Firewall lets in replies
+    // from the ports we send to (1024-1029, so status on 1025 and mic on
+    // 1026) but drops the receive data from 1035 up unless hpsdr-rs is
+    // allowed through it; this tells that apart from nothing arriving.
+    let started = Instant::now();
+    let mut no_iq_reported = false;
+    let mut ports_heard: Vec<u16> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
+        if !no_iq_reported && started.elapsed() >= NO_RX_DATA_AFTER && !ddc_seen.contains(&true) {
+            no_iq_reported = true;
+            log_no_iq(&socket, &ports_heard);
+        }
         match socket.recv_from(&mut buf) {
             Ok((n, src)) => {
                 let port = src.port();
+                if ports_heard.len() < 16 && !ports_heard.contains(&port) {
+                    ports_heard.push(port);
+                }
                 if let Some(seen) = &mut ports_seen {
                     if !seen.contains(&port) {
                         seen.push(port);
@@ -9402,6 +9419,33 @@ fn p2_receiver_loop(
             }
             Err(_) => break,
         }
+    }
+}
+
+/// How long after Start with no receive data before it's reported
+/// (p2_receiver_loop's log, and the warning under the spectrum).
+pub const NO_RX_DATA_AFTER: Duration = Duration::from_secs(3);
+
+/// p2_receiver_loop: no receive data yet. See its `started` comment.
+fn log_no_iq(socket: &P2Socket, ports_heard: &[u16]) {
+    let now = crate::iq_recorder::iso8601_now();
+    if matches!(socket, P2Socket::Saturn(_)) {
+        eprintln!("{now} radio: no receive data from the radio over XDMA after {} s", NO_RX_DATA_AFTER.as_secs());
+    } else if ports_heard.is_empty() {
+        eprintln!(
+            "{now} radio: nothing at all from the radio after {} s: check the network (a second network \
+             connection such as Wi-Fi on the same network, a VPN) and the firewall",
+            NO_RX_DATA_AFTER.as_secs()
+        );
+    } else {
+        let ports: Vec<String> = ports_heard.iter().map(u16::to_string).collect();
+        eprintln!(
+            "{now} radio: no receive data after {} s, though the radio is answering (from port(s) {}): \
+             the receive data (from port {P2_DDC0_IQ_PORT} up) is probably being blocked by a firewall; \
+             on Windows, allow hpsdr-rs through Windows Firewall for both Private and Public networks",
+            NO_RX_DATA_AFTER.as_secs(),
+            ports.join(", ")
+        );
     }
 }
 

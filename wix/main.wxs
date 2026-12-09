@@ -56,7 +56,8 @@
     <?define PlatformProgramFilesFolder = "ProgramFilesFolder" ?>
 <?endif ?>
 
-<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'
+     xmlns:fire='http://schemas.microsoft.com/wix/FirewallExtension'>
 
     <Product
         Id='*'
@@ -119,7 +120,31 @@
                                 Name='hpsdr-rs.exe'
                                 DiskId='1'
                                 Source='$(var.CargoTargetBinDir)\hpsdr-rs.exe'
-                                KeyPath='yes'/>
+                                KeyPath='yes'>
+                                <!--
+                                  Windows Firewall: let hpsdr-rs receive on
+                                  every network profile, as Thetis's installer
+                                  does. Without it a Protocol 2 radio is found
+                                  (discovery is a reply to what we sent) but its
+                                  receive data, from ports 1035 and up that we
+                                  never send to, is dropped if the first-run
+                                  "allow access" prompt was cancelled, or only
+                                  Private was allowed and the cable to the radio
+                                  is a Public network. REAL REPORT 2026-12-08:
+                                  ANAN-8000DLE on Windows 11, Thetis fine on the
+                                  same PC. Also covers TCI, CAT, rigctl and the
+                                  web client's incoming connections. Needs
+                                  WixFirewallExtension (Cargo.toml's
+                                  package.metadata.wix). Removed on uninstall.
+                                -->
+                                <fire:FirewallException
+                                    Id='FirewallHpsdrRs'
+                                    Name='hpsdr-rs'
+                                    Description='hpsdr-rs: data from HPSDR radios, and TCI, CAT, rigctl and web client connections'
+                                    Scope='any'
+                                    Profile='all'
+                                    IgnoreFailure='yes'/>
+                            </File>
                         </Component>
                         <!--
                           Ozy USB (legacy Ozy/Mercury/Penny hardware) FX2/FPGA
