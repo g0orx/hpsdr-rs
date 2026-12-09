@@ -2,6 +2,8 @@
 
 - **Waterfall Auto** (Settings → Spectrum, and in each extra receiver's settings): the waterfall's Low follows the noise floor and High stays a set **Span** above it (20 dB to start with), so signals keep the same contrast on any band, antenna or attenuation, from 160m to QO-100. The floor is the level 20% of the waterfall is below, so a busy band full of strong signals doesn't push the weak ones into the black. It settles over a few seconds, catches up quickly after a band change, and holds while transmitting. On by default for a radio new to hpsdr-rs; a radio already set up keeps its own waterfall levels until you click **Auto**.
 
+- **Spectrum rate and Waterfall rate** (Settings → Spectrum): how many times a second the spectrum trace updates and how many lines a second the waterfall adds, each 1 to 30 (10 as before), set separately, for every receiver and the TX spectrum. The spectrum's frames are now evenly timed at the rate set: before, 10 a second came out as about 9.4.
+
 ## Transmit
 
 - **Tune Power is now in watts** (Settings → TX), as in Thetis: TUNE and TWO TONE transmit at that power whatever TX Power is set to, instead of a percentage of it. It can be changed while tuning, and TCI's `tune_drive` sets it as a percentage of Max TX Power. A radio starts at a tenth of Max TX Power (10 W on a 100 W radio, 1 W on a Hermes Lite 2); the old percentage isn't carried over, so **check Tune Power before you next tune**. On a Pluto it's in dB, as its TX Drive.

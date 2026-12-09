@@ -3689,6 +3689,9 @@ struct ConnectedState {
     waterfall_auto: bool,
     waterfall_auto_span_db: f32,
     waterfall_auto_tracker: WaterfallAutoTracker,
+    /// Settings -> Spectrum's (Spectrum rate, Waterfall rate), frames a
+    /// second, as handed to spectrum::set_display_rates.
+    display_rates: (u32, u32),
     /// Spectrum/waterfall display range while transmitting -- see
     /// Config's field docs for why these are separate from the RX
     /// ones above rather than a fixed offset applied at render time.
@@ -5755,6 +5758,16 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 waterfall_auto: cfg.waterfall_auto.unwrap_or(cfg.waterfall_db_low.is_none()),
                 waterfall_auto_span_db: cfg.waterfall_auto_span_db.unwrap_or(WATERFALL_AUTO_SPAN_DB),
                 waterfall_auto_tracker: WaterfallAutoTracker::default(),
+                display_rates: {
+                    // Global to every analyzer (see spectrum::set_display_rates);
+                    // set here, per radio, as it connects.
+                    let rates = (
+                        cfg.spectrum_fps.unwrap_or(spectrum::DEFAULT_DISPLAY_FPS),
+                        cfg.waterfall_fps.unwrap_or(spectrum::DEFAULT_DISPLAY_FPS),
+                    );
+                    spectrum::set_display_rates(rates.0, rates.1);
+                    spectrum::display_rates()
+                },
                 tx_db_low: cfg.tx_db_low.unwrap_or(cfg.db_low.unwrap_or(-140.0)),
                 tx_db_high: cfg.tx_db_high.unwrap_or(cfg.db_high.unwrap_or(-40.0) + 60.0),
                 tx_waterfall_db_low: cfg
@@ -7353,7 +7366,7 @@ impl eframe::App for HpsdrApp {
                     } else {
                         connected.spectrum.display.lock().unwrap()
                     };
-                    (d.spectrum.clone(), d.meter_db, d.revision)
+                    (d.spectrum.clone(), d.meter_db, d.waterfall_revision)
                 };
                 // Waterfall "Auto" follows the waterfall's own levels, not
                 // the trace's: WDSP's two pixel outputs aren't on the same
@@ -13182,6 +13195,30 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
 
+                                    // See spectrum::set_display_rates.
+                                    ui.horizontal(|ui| {
+                                        ui.label("Spectrum rate:");
+                                        let mut fps = connected.display_rates.0 as i32;
+                                        let range = spectrum::DISPLAY_FPS_RANGE;
+                                        if scroll_slider_i32(
+                                            ui,
+                                            &mut connected.slider_scroll_accum,
+                                            &mut fps,
+                                            *range.start() as i32..=*range.end() as i32,
+                                            1,
+                                            " /s",
+                                        ) {
+                                            connected.display_rates.0 = fps as u32;
+                                            spectrum::set_display_rates(connected.display_rates.0, connected.display_rates.1);
+                                            settings_changed = true;
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "How many times a second the spectrum trace is updated, for \
+                                         every receiver and the TX spectrum. Faster uses more CPU.",
+                                    );
+
                                     ui.separator();
                                     if ui
                                         .checkbox(&mut connected.waterfall_enabled, "Enable Waterfall")
@@ -13280,6 +13317,29 @@ impl eframe::App for HpsdrApp {
                                             settings_changed = true;
                                         }
                                     });
+                                    // See spectrum::set_display_rates.
+                                    ui.horizontal(|ui| {
+                                        ui.label("Waterfall rate:");
+                                        let mut fps = connected.display_rates.1 as i32;
+                                        let range = spectrum::DISPLAY_FPS_RANGE;
+                                        if scroll_slider_i32(
+                                            ui,
+                                            &mut connected.slider_scroll_accum,
+                                            &mut fps,
+                                            *range.start() as i32..=*range.end() as i32,
+                                            1,
+                                            " /s",
+                                        ) {
+                                            connected.display_rates.1 = fps as u32;
+                                            spectrum::set_display_rates(connected.display_rates.0, connected.display_rates.1);
+                                            settings_changed = true;
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "How many lines a second the waterfall adds, for every \
+                                         receiver: faster scrolls faster and shows less time.",
+                                    );
 
                                     ui.separator();
                                     ui.label("While transmitting:");
@@ -15431,6 +15491,8 @@ impl eframe::App for HpsdrApp {
                         db_low_auto: Some(connected.db_low_auto),
                         waterfall_auto: Some(connected.waterfall_auto),
                         waterfall_auto_span_db: Some(connected.waterfall_auto_span_db),
+                        spectrum_fps: Some(connected.display_rates.0),
+                        waterfall_fps: Some(connected.display_rates.1),
                         db_high: Some(connected.db_high),
                         waterfall_db_low: Some(connected.waterfall_db_low),
                         waterfall_db_high: Some(connected.waterfall_db_high),
@@ -18700,7 +18762,7 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
         let d = rx.spectrum.display.lock().unwrap();
         // See the main receiver's newest_waterfall_row.
         let newest = if rx.waterfall_auto { d.waterfall_rows.front().cloned() } else { None };
-        (d.spectrum.clone(), d.revision, newest)
+        (d.spectrum.clone(), d.waterfall_revision, newest)
     };
     // Waterfall "Auto" -- see ConnectedState::waterfall_auto. This
     // receiver never transmits, but it hears the transmitter.
@@ -21485,6 +21547,73 @@ mod tests {
         for (rate, zoom, true_snr_db, error) in errors {
             assert!(error.abs() < 2.0, "{rate} Hz zoom {zoom}, true {true_snr_db}: {error:+.2} dB out");
         }
+    }
+
+    /// Settings -> Spectrum's Spectrum rate and Waterfall rate, through
+    /// the real WDSP analyzer: noise in at real time for a few seconds,
+    /// trace frames and waterfall lines counted. Like snr_reads, on
+    /// demand: `cargo test --release display_rates -- --ignored`.
+    #[test]
+    #[ignore]
+    fn display_rates_through_the_real_analyzer() {
+        let mut failures = Vec::new();
+        for (channel, rate, spectrum_fps, waterfall_fps) in
+            [(29, 48_000, 20, 5), (30, 48_000, 30, 30), (31, 192_000, 5, 25), (32, 768_000, 10, 2), (33, 48_000, 10, 10)]
+        {
+            spectrum::set_display_rates(spectrum_fps, waterfall_fps);
+            let iq_buf = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+            let mut analyzer = spectrum::SpectrumHandle::start(
+                channel,
+                Arc::clone(&iq_buf),
+                rate,
+                None,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            );
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let mut seed = 0x9e37_79b9_7f4a_7c15u64 ^ channel as u64;
+            let mut noise = move || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                ((seed >> 40) as i32 - (1 << 23)) / 64
+            };
+            // A block every BUFFER_SIZE samples' time, as a radio's
+            // packets keep it fed, not in bursts (which hold frames back).
+            let block = spectrum::BUFFER_SIZE;
+            let block_time = std::time::Duration::from_secs_f64(block as f64 / rate as f64);
+            let blocks = |secs: f64| (secs * rate as f64 / block as f64) as usize;
+            let started = std::time::Instant::now();
+            let mut counts = None;
+            for n in 0..blocks(7.0) {
+                {
+                    let mut q = iq_buf.lock().unwrap();
+                    for _ in 0..block {
+                        q.push_back(IqSample { i: noise(), q: noise() });
+                    }
+                }
+                if let Some(wait) = (block_time * (n as u32 + 1)).checked_sub(started.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+                let d = analyzer.display.lock().unwrap();
+                if n == blocks(2.0) {
+                    counts = Some((d.revision, d.waterfall_revision, std::time::Instant::now()));
+                } else if n == blocks(7.0) - 1 {
+                    let (s0, w0, t0) = counts.unwrap();
+                    let secs = t0.elapsed().as_secs_f64();
+                    let got = ((d.revision - s0) as f64 / secs, (d.waterfall_revision - w0) as f64 / secs);
+                    println!("{rate} Hz, set {spectrum_fps}/{waterfall_fps}: spectrum {:.1} /s, waterfall {:.1} /s", got.0, got.1);
+                    let off = |got: f64, want: u32| (got - want as f64).abs() > (want as f64 * 0.15).max(1.0);
+                    if off(got.0, spectrum_fps) || off(got.1, waterfall_fps) {
+                        failures.push(format!("{rate} Hz {spectrum_fps}/{waterfall_fps}: got {:.1}/{:.1}", got.0, got.1));
+                    }
+                }
+            }
+            analyzer.stop();
+        }
+        spectrum::set_display_rates(spectrum::DEFAULT_DISPLAY_FPS, spectrum::DEFAULT_DISPLAY_FPS);
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     /// A real SigMF ci16 recording (HPSDR_SNR_RECORDING, the .sigmf-data

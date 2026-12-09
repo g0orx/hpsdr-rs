@@ -13,7 +13,7 @@ use crate::wdsp_sys as wdsp;
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::os::raw::c_int;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -44,7 +44,57 @@ const IQ_NORM: f64 = 8_388_608.0; // 2^23
 
 const SPECTRUM_WIDTH: i32 = 1024;
 const ZOOM: i32 = 1;
+/// The analyzer's frame rate when a channel opens: the default spectrum
+/// and waterfall rate. run() moves it to the faster of the two rates set
+/// in Settings -> Spectrum (see set_display_rates).
 const SPECTRUM_FPS: f32 = 10.0;
+
+/// Settings -> Spectrum's Spectrum rate and Waterfall rate: trace frames
+/// and waterfall lines a second, for every receiver and the TX spectrum.
+/// REAL REQUEST (2026-12-09): one setting for each. Until then both were
+/// fixed at SPECTRUM_FPS. The window repaints at about 30 Hz, hence the
+/// top of the range.
+pub const DEFAULT_DISPLAY_FPS: u32 = SPECTRUM_FPS as u32;
+pub const DISPLAY_FPS_RANGE: std::ops::RangeInclusive<u32> = 1..=30;
+static SPECTRUM_RATE: AtomicU32 = AtomicU32::new(DEFAULT_DISPLAY_FPS);
+static WATERFALL_RATE: AtomicU32 = AtomicU32::new(DEFAULT_DISPLAY_FPS);
+
+/// Sets the spectrum and waterfall rates (see DISPLAY_FPS_RANGE). Every
+/// running analyzer picks them up on its next block of samples.
+pub fn set_display_rates(spectrum_fps: u32, waterfall_fps: u32) {
+    let clamp = |v: u32| v.clamp(*DISPLAY_FPS_RANGE.start(), *DISPLAY_FPS_RANGE.end());
+    SPECTRUM_RATE.store(clamp(spectrum_fps), Ordering::Relaxed);
+    WATERFALL_RATE.store(clamp(waterfall_fps), Ordering::Relaxed);
+}
+
+/// (spectrum, waterfall) frames a second -- see set_display_rates.
+pub fn display_rates() -> (u32, u32) {
+    (SPECTRUM_RATE.load(Ordering::Relaxed), WATERFALL_RATE.load(Ordering::Relaxed))
+}
+
+/// Passes on `rate` of every `analyzer_fps` frames a second, spread
+/// evenly: the slower of the spectrum and waterfall, when the analyzer
+/// runs at the faster one. Counted in frames, not time, so it's steady.
+#[derive(Default)]
+struct FrameDecimator {
+    credit: u32,
+}
+
+impl FrameDecimator {
+    /// One analyzer frame: whether to keep it.
+    fn keep(&mut self, rate: u32, analyzer_fps: u32) -> bool {
+        if rate >= analyzer_fps {
+            return true;
+        }
+        self.credit += rate;
+        if self.credit >= analyzer_fps {
+            self.credit -= analyzer_fps;
+            true
+        } else {
+            false
+        }
+    }
+}
 const KEEP_TIME: f32 = 0.1;
 // WDSP window-type enum value -- NOT confirmed against your source,
 // unlike everything else in this file. 5 is a placeholder guess. If the
@@ -332,8 +382,9 @@ impl NoiseFloor {
         self.fast_until = Some(std::time::Instant::now() + Self::FAST_ATTACK);
     }
 
-    /// One spectrum frame, dB per pixel. The floor once it's settled.
-    fn update(&mut self, pixels: &[f32]) -> Option<f32> {
+    /// One spectrum frame, dB per pixel, of `fps` a second. The floor
+    /// once it's settled.
+    fn update(&mut self, pixels: &[f32], fps: f32) -> Option<f32> {
         // The analyzer's edges roll off; leave them out as the spectrum's
         // own Auto Low does.
         let edge = pixels.len() / 20;
@@ -380,7 +431,7 @@ impl NoiseFloor {
             self.average_db += 1.0;
         }
         self.average_db = self.average_db.clamp(-200.0, 200.0);
-        let frames = (SPECTRUM_FPS * Self::ATTACK_S) as i32 + 1;
+        let frames = (fps * Self::ATTACK_S) as i32 + 1;
         self.reported_db -= (self.reported_db - self.average_db) / frames as f32;
         Some(self.reported_db)
     }
@@ -480,14 +531,18 @@ pub struct SpectrumDisplay {
     pub spectrum: Vec<f32>,
     pub waterfall_rows: VecDeque<Vec<f32>>,
     pub meter_db: f64,
-    /// Bumped every time feed() below produces fresh spectrum/waterfall
-    /// pixel data -- i.e. at roughly SPECTRUM_FPS (10/sec), not once
-    /// per UI repaint. The UI compares this against what it last saw
+    /// Bumped every time feed() below produces a fresh spectrum trace --
+    /// at the Spectrum rate (see set_display_rates), not once per UI
+    /// repaint. waterfall_revision does the same for waterfall_rows. The UI compares this against what it last saw
     /// so it only re-clones waterfall_rows and rebuilds/re-uploads the
     /// waterfall texture when there's actually something new, instead
     /// of doing that (the most expensive per-frame UI cost by far) on
     /// every repaint regardless of whether new data arrived.
     pub revision: u64,
+    /// Bumped every time a line is added to waterfall_rows, at the
+    /// Waterfall rate. The window rebuilds the waterfall's texture only
+    /// when it changes.
+    pub waterfall_revision: u64,
 }
 
 /// Confirmed against the user's own `AGC` enum.
@@ -1157,6 +1212,8 @@ struct SpectrumAnalyzer {
     /// reconfiguring the analyzer to the same values it already has.
     last_zoom: Option<i32>,
     last_pan: Option<f32>,
+    /// The analyzer's frame rate, as last set up (see set_zoom_pan).
+    last_fps: Option<u32>,
 }
 
 impl SpectrumAnalyzer {
@@ -1461,9 +1518,10 @@ impl SpectrumAnalyzer {
                 0,
                 (a_fft_size as f32 - sample_rate as f32 / SPECTRUM_FPS).ceil() as i32,
             );
+            // See set_zoom_pan's max_w.
             let max_w = a_fft_size
                 + std::cmp::min(
-                    (KEEP_TIME * SPECTRUM_FPS) as i32,
+                    (KEEP_TIME * sample_rate as f32) as i32,
                     (KEEP_TIME * a_fft_size as f32 * SPECTRUM_FPS) as i32,
                 );
 
@@ -1537,6 +1595,7 @@ impl SpectrumAnalyzer {
                 last_fexchange_error: None,
                 last_zoom: Some(1),
                 last_pan: Some(0.0),
+                last_fps: Some(SPECTRUM_FPS as u32),
             }
         }
     }
@@ -1574,21 +1633,25 @@ impl SpectrumAnalyzer {
     /// same convention as piHPSDR's pan slider (-100..100) just
     /// rescaled -- confirmed identical by comparing the pl/pr formula
     /// below against receiver.c's rx_set_analyzer.
-    fn set_zoom_pan(&mut self, zoom: i32, pan: f32, sample_rate: i32) {
+    /// Also the analyzer's frame rate, `fps` (see set_display_rates).
+    fn set_zoom_pan(&mut self, zoom: i32, pan: f32, fps: u32, sample_rate: i32) {
         let zoom = zoom.max(1);
         let pan = pan.clamp(-1.0, 1.0);
-        if self.last_zoom == Some(zoom) && self.last_pan == Some(pan) {
+        let fps = fps.max(1);
+        if self.last_zoom == Some(zoom) && self.last_pan == Some(pan) && self.last_fps == Some(fps) {
             return;
         }
         self.last_zoom = Some(zoom);
         self.last_pan = Some(pan);
+        self.last_fps = Some(fps);
+        let frame_rate = fps as f32;
 
         // Same tiered afft_size ladder as open()'s own initial
         // SetAnalyzer call (there hardcoded to zoom=1's degenerate
         // case, SPECTRUM_WIDTH * 1) -- confirmed against both
         // piHPSDR's and rustyHPSDR's identical tier thresholds.
         let pixels = SPECTRUM_WIDTH;
-        let min_for_rate = (sample_rate as f32 / SPECTRUM_FPS).ceil() as i32;
+        let min_for_rate = (sample_rate as f32 / frame_rate).ceil() as i32;
         let required = (pixels * zoom).max(min_for_rate);
         let a_fft_size = if required <= 16384 {
             16384
@@ -1619,12 +1682,21 @@ impl SpectrumAnalyzer {
 
         let overlap = std::cmp::max(
             0,
-            (a_fft_size as f32 - sample_rate as f32 / SPECTRUM_FPS).ceil() as i32,
+            (a_fft_size as f32 - sample_rate as f32 / frame_rate).ceil() as i32,
         );
+        // How far the analyzer's input may run ahead of its FFTs before it
+        // skips samples: KEEP_TIME of samples, as Thetis (PanDisplay.cs)
+        // and deskHPSDR have it. BUG FIX (2026-12-09): this was KEEP_TIME
+        // x the frame rate, i.e. 1 sample (as in rustyHPSDR, where it was
+        // ported from), so every block beyond one FFT's worth was cut
+        // short and a frame only came out on a whole number of
+        // BUFFER_SIZE blocks: at 48 kHz, 9.4 frames a second for 10,
+        // 15.6 for 20, 23.4 for 30. Measured through the real analyzer
+        // (main.rs's display_rates test) while adding the rate settings.
         let max_w = a_fft_size
             + std::cmp::min(
-                (KEEP_TIME * SPECTRUM_FPS) as i32,
-                (KEEP_TIME * a_fft_size as f32 * SPECTRUM_FPS) as i32,
+                (KEEP_TIME * sample_rate as f32) as i32,
+                (KEEP_TIME * a_fft_size as f32 * frame_rate) as i32,
             );
 
         let mut flp = [0i32];
@@ -2172,6 +2244,9 @@ fn run(
     let mut dc_block_l = DcBlocker::new();
     let mut dc_block_r = DcBlocker::new();
     let mut noise_floor = NoiseFloor::new();
+    // See FrameDecimator.
+    let mut spectrum_decimator = FrameDecimator::default();
+    let mut waterfall_decimator = FrameDecimator::default();
     // (the LO at the last restart, (zoom, pan, agc_auto)).
     let mut nf_view: Option<(f64, (i32, u32, bool))> = None;
     // IQ samples still to be silenced after TX -- see where it's set.
@@ -2224,7 +2299,11 @@ fn run(
         // the analyzer -- a rare, edge-detected event, see its own doc
         // comment -- ahead of this iteration's Spectrum0/GetPixels call.
         let params = *demod_params.lock().unwrap();
-        analyzer.set_zoom_pan(params.zoom, params.pan, sample_rate);
+        // The analyzer runs at the faster of the two display rates; the
+        // slower one takes its share of the frames (see FrameDecimator).
+        let (spectrum_fps, waterfall_fps) = display_rates();
+        let analyzer_fps = spectrum_fps.max(waterfall_fps);
+        analyzer.set_zoom_pan(params.zoom, params.pan, analyzer_fps, sample_rate);
 
         // See DemodParams::charly25_preamp1/2's own doc comment --
         // additive, independent of meter_calibration_db below. Computed
@@ -2260,7 +2339,7 @@ fn run(
         }
         if let Some(s) = &spectrum {
             if params.agc_auto && !mox_now && params.agc != Agc::Off {
-                if let Some(floor_db) = noise_floor.update(s) {
+                if let Some(floor_db) = noise_floor.update(s, analyzer_fps as f32) {
                     let (lo, hi) = passband_for(params.mode, params.width_hz);
                     let top = agc_top_for_threshold(
                         floor_db as f64 + agc_auto_offset_db(),
@@ -2280,6 +2359,8 @@ fn run(
             }
         }
 
+        let spectrum = spectrum.filter(|_| spectrum_decimator.keep(spectrum_fps, analyzer_fps));
+        let waterfall = waterfall.filter(|_| waterfall_decimator.keep(waterfall_fps, analyzer_fps));
         if spectrum.is_some() || waterfall.is_some() {
             // Same correction as the S-meter (real request -- one
             // shared control rather than a second independent one, see
@@ -2297,6 +2378,7 @@ fn run(
                     }
                 }
                 d.spectrum = s;
+                d.revision = d.revision.wrapping_add(1);
             }
             if let Some(mut w) = waterfall {
                 if cal != 0.0 {
@@ -2308,8 +2390,8 @@ fn run(
                 if d.waterfall_rows.len() > WATERFALL_HISTORY {
                     d.waterfall_rows.pop_back();
                 }
+                d.waterfall_revision = d.waterfall_revision.wrapping_add(1);
             }
-            d.revision = d.revision.wrapping_add(1);
         }
 
         // While transmitting (not Duplex), and for a short holdoff after,
@@ -3038,6 +3120,21 @@ mod squelch_tests {
     use super::*;
 
     #[test]
+    fn frame_decimator_spreads_the_slower_rate() {
+        // 30 analyzer frames a second; a 7 /s waterfall gets 7 of them,
+        // never two in a row, and the faster rate gets them all.
+        let mut d = FrameDecimator::default();
+        let kept: Vec<bool> = (0..30).map(|_| d.keep(7, 30)).collect();
+        assert_eq!(kept.iter().filter(|&&k| k).count(), 7);
+        assert!(!kept.windows(2).any(|w| w[0] && w[1]));
+        let mut d = FrameDecimator::default();
+        assert!((0..30).all(|_| d.keep(30, 30)));
+        // Over a long run the rate is exact.
+        let mut d = FrameDecimator::default();
+        assert_eq!((0..3000).filter(|_| d.keep(10, 30)).count(), 1000);
+    }
+
+    #[test]
     fn tx_filter_is_placed_for_the_mode() {
         let f = Some((200.0, 2600.0));
         assert_eq!(tx_passband_for(Mode::Usb, 2700.0, None), passband_for(Mode::Usb, 2700.0), "follows RX");
@@ -3179,7 +3276,7 @@ mod level_tests {
                 .collect();
             let _ = a.demod(&iq, usb, (lo, hi));
             if let (Some(s), _) = a.feed(&iq) {
-                if let Some(f) = nf.update(&s) {
+                if let Some(f) = nf.update(&s, SPECTRUM_FPS) {
                     floor = Some(f);
                 } else {
                     // Past the first (fast) frame: settle at the normal rate.

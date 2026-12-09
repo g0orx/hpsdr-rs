@@ -75,6 +75,13 @@ pub struct Config {
     /// WATERFALL_AUTO_SPAN_DB.
     #[serde(default)]
     pub waterfall_auto_span_db: Option<f32>,
+    /// Settings -> Spectrum's Spectrum rate and Waterfall rate, frames a
+    /// second (see spectrum::set_display_rates). Missing =
+    /// spectrum::DEFAULT_DISPLAY_FPS.
+    #[serde(default)]
+    pub spectrum_fps: Option<u32>,
+    #[serde(default)]
+    pub waterfall_fps: Option<u32>,
     pub waterfall_db_low: Option<f32>,
     pub waterfall_db_high: Option<f32>,
     pub waterfall_palette: Option<Palette>,
