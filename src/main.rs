@@ -4172,10 +4172,9 @@ struct ConnectedState {
     /// user corrects it in Settings -> TX, so each physical radio
     /// remembers its own real limit from then on.
     max_tx_power_watts: u32,
-    /// TX Power used while tuning, as a percentage of whatever the TX
-    /// Power slider was set to when TUNE was pressed (pre_tune_power_watts
-    /// below) -- see Config::tune_power_percent.
-    tune_power_percent: u32,
+    /// TX Power used while tuning, in watts (a Pluto's drive step) --
+    /// see Config::tune_power_watts and tune_power_level.
+    tune_power_watts: u32,
     /// See Config::tune_on_dial.
     tune_on_dial: bool,
     /// SWR threshold (e.g. 3.0 = 3:1) above which the TX power meter's
@@ -4226,7 +4225,7 @@ struct ConnectedState {
     pre_tune_power_watts: Option<u32>,
     /// Whether the Two-Tone test button is currently engaged --
     /// mutually exclusive with tune_active (mirrors it structurally,
-    /// including reusing pre_tune_power_watts/tune_power_percent for
+    /// including reusing pre_tune_power_watts/tune_power_watts for
     /// the same "reduced power while testing" mechanism). See
     /// tx::PsParams::two_tone's doc comment for why this exists as a
     /// DISTINCT control from Tune, not just a variant of it --
@@ -5932,7 +5931,9 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 } else {
                     cfg.max_tx_power_watts.unwrap_or_else(|| default_max_tx_power_watts(device.board))
                 },
-                tune_power_percent: cfg.tune_power_percent.unwrap_or(20),
+                tune_power_watts: cfg
+                    .tune_power_watts
+                    .unwrap_or_else(|| default_tune_power(device.board, cfg.max_tx_power_watts)),
                 tune_on_dial: cfg.tune_on_dial.unwrap_or(false),
                 max_swr: cfg.max_swr.unwrap_or(3.0),
                 ozy_firmware_path: cfg.ozy_firmware_path.clone(),
@@ -6275,7 +6276,7 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
             cw_sending: connected.cw_text_sending,
             cw_speed_wpm: connected.session.cw_keyer.speed_wpm.load(Ordering::Relaxed),
             tune: connected.tune_active,
-            tune_power_percent: connected.tune_power_percent,
+            tune_power_percent: tune_power_percent(connected),
             split: connected.split,
             tx_on_vfo_b: tx_on_vfo_b(connected),
             monitor: connected.tx_monitor_on,
@@ -6411,13 +6412,13 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
         // TCI's tune and tune_drive, as the TUNE button and
         // Settings -> TX -> Tune Power.
         let control = connected.tci_server.as_ref().map(|s| s.take_control()).unwrap_or_default();
+        // tune_drive is a percentage (TCI's own unit): of Max TX Power
+        // here, as TCI's drive is.
         if let Some(percent) = control.tune_power_percent {
-            connected.tune_power_percent = percent.min(100);
-            if connected.tune_active {
-                let base = connected
-                    .pre_tune_power_watts
-                    .unwrap_or_else(|| connected.session.tx_power_watts.load(Ordering::Relaxed));
-                let watts = tune_power_level(connected, base);
+            connected.tune_power_watts =
+                ((percent.min(100) * connected.max_tx_power_watts) as f32 / 100.0).round() as u32;
+            if connected.tune_active || connected.two_tone_active {
+                let watts = tune_power_level(connected);
                 connected.session.tx_power_watts.store(watts, Ordering::Relaxed);
             }
             connected.settings_dirty.store(true, Ordering::Relaxed);
@@ -8838,7 +8839,7 @@ impl eframe::App for HpsdrApp {
                             // reduced/configurable power (Settings ->
                             // TX, "Tune Power") -- see tx.rs's
                             // TxParams::tune and config.rs's
-                            // tune_power_percent doc comments for the
+                            // tune_power_watts doc comments for the
                             // full mechanism. Disabled (can't be
                             // clicked to START) whenever something
                             // else already has MOX asserted -- e.g.
@@ -8898,7 +8899,7 @@ impl eframe::App for HpsdrApp {
                                     // (see below, no more add_enabled_ui
                                     // wrapper) rather than fighting a
                                     // per-frame override.
-                                    let tune_watts = tune_power_level(connected, current_watts);
+                                    let tune_watts = tune_power_level(connected);
                                     connected.session.tx_power_watts.store(tune_watts, Ordering::Relaxed);
                                     if let Some(tx) = &connected.tx_handle {
                                         tx.set_tune(true);
@@ -13386,21 +13387,51 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(8.0);
                                     }
 
+                                    // Watts, whatever TX Power is at (see
+                                    // tune_power_level); a Pluto's in dB, as
+                                    // its TX Drive.
                                     ui.horizontal(|ui| {
                                         ui.label("Tune Power:");
-                                        let mut percent = connected.tune_power_percent as i32;
-                                        if scroll_slider_i32(
-                                            ui,
-                                            &mut connected.slider_scroll_accum,
-                                            &mut percent,
-                                            1..=100,
-                                            1,
-                                            "%",
-                                        ) {
-                                            connected.tune_power_percent = percent as u32;
+                                        let max = connected.max_tx_power_watts as i32;
+                                        let mut level = tune_power_level(connected) as i32;
+                                        let changed = if connected.device.board == Boards::Pluto {
+                                            let mut db = level - max;
+                                            let changed = scroll_slider_i32(
+                                                ui,
+                                                &mut connected.slider_scroll_accum,
+                                                &mut db,
+                                                -max..=0,
+                                                1,
+                                                " dB",
+                                            );
+                                            level = db + max;
+                                            changed
+                                        } else {
+                                            scroll_slider_i32(
+                                                ui,
+                                                &mut connected.slider_scroll_accum,
+                                                &mut level,
+                                                1.min(max)..=max,
+                                                1,
+                                                "W",
+                                            )
+                                        };
+                                        if changed {
+                                            connected.tune_power_watts = level.max(0) as u32;
+                                            // Live while Tune or Two Tone is on.
+                                            if connected.tune_active || connected.two_tone_active {
+                                                connected
+                                                    .session
+                                                    .tx_power_watts
+                                                    .store(tune_power_level(connected), Ordering::Relaxed);
+                                            }
                                             settings_changed = true;
                                         }
-                                    });
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "The power TUNE and TWO TONE transmit at, whatever TX Power is set to",
+                                    );
                                     // See tx::TxParams::tune_on_dial.
                                     if ui
                                         .checkbox(&mut connected.tune_on_dial, "Tune on dial frequency")
@@ -15427,7 +15458,7 @@ impl eframe::App for HpsdrApp {
                         pa_calibration: connected.pa_calibration.clone(),
                         pa_drive_adjust: connected.pa_drive_adjust.clone(),
                         max_tx_power_watts: Some(connected.max_tx_power_watts),
-                        tune_power_percent: Some(connected.tune_power_percent),
+                        tune_power_watts: Some(connected.tune_power_watts),
                         tune_on_dial: Some(connected.tune_on_dial),
                         max_swr: Some(connected.max_swr),
                         ozy_firmware_path: connected.ozy_firmware_path.clone(),
@@ -17965,11 +17996,6 @@ fn default_max_tx_power_watts(board: Boards) -> u32 {
     }
 }
 
-/// The reduced level Tune and Two Tone start at: Tune Power % of
-/// `current` (tx_power_watts). On a Pluto that's its TX Drive in dB (see
-/// pluto::tx_drive_db), so the percentage is taken as a power ratio and
-/// subtracted in dB -- 20% is 7 dB below the drive, not the bottom of
-/// the scale.
 /// What TCI clients asked of receiver 1 (an extra receiver -- see
 /// tci::Rx2Share), applied as its own window would: a frequency as its
 /// keypad does, CTUN as its CTUN button, RIT as its RIT controls. True
@@ -18048,7 +18074,7 @@ fn toggle_tune(connected: &mut ConnectedState) {
             if tune_may_start {
                 let current_watts = connected.session.tx_power_watts.load(Ordering::Relaxed);
                 connected.pre_tune_power_watts = Some(current_watts);
-                let tune_watts = tune_power_level(connected, current_watts);
+                let tune_watts = tune_power_level(connected);
                 connected.session.tx_power_watts.store(tune_watts, Ordering::Relaxed);
                 if let Some(tx) = &connected.tx_handle {
                     tx.set_tune(true);
@@ -18087,7 +18113,7 @@ fn toggle_two_tone(connected: &mut ConnectedState) {
     } else {
         let current_watts = connected.session.tx_power_watts.load(Ordering::Relaxed);
         connected.pre_tune_power_watts = Some(current_watts);
-        let tune_watts = tune_power_level(connected, current_watts);
+        let tune_watts = tune_power_level(connected);
         connected.session.tx_power_watts.store(tune_watts, Ordering::Relaxed);
         if let Some(tx) = &connected.tx_handle {
             tx.set_two_tone(true);
@@ -18097,13 +18123,34 @@ fn toggle_two_tone(connected: &mut ConnectedState) {
     }
 }
 
-fn tune_power_level(connected: &ConnectedState, current: u32) -> u32 {
-    let percent = connected.tune_power_percent;
-    if connected.device.board != Boards::Pluto {
-        return current * percent / 100;
+/// The level Tune and Two Tone transmit at: Tune Power, in watts,
+/// whatever the TX Power slider is at, never above Max TX Power. On a
+/// Pluto it's a TX Drive step, as tx_power_watts is (see
+/// pluto::tx_drive_db). REAL REQUEST (2026-12-09): an absolute wattage,
+/// as in Thetis, rather than the percentage of the TX Power slider it
+/// was until 0.17.
+fn tune_power_level(connected: &ConnectedState) -> u32 {
+    connected.tune_power_watts.min(connected.max_tx_power_watts)
+}
+
+/// Tune Power for a radio with none saved: a tenth of Max TX Power, at
+/// least 1 W (10 W on a 100 W radio, 1 W on a Hermes Lite 2); on a Pluto,
+/// 7 dB below its full drive (what the old default 20% came to).
+/// `saved_max` is the config's Max TX Power, if it has one.
+fn default_tune_power(board: Boards, saved_max: Option<u32>) -> u32 {
+    if board == Boards::Pluto {
+        return pluto::TX_DRIVE_STEPS.saturating_sub(7);
     }
-    let down_db = -10.0 * (percent.max(1) as f32 / 100.0).log10();
-    (current as f32 - down_db).round().clamp(0.0, pluto::TX_DRIVE_STEPS as f32) as u32
+    let max = saved_max.unwrap_or_else(|| default_max_tx_power_watts(board));
+    (max as f32 / 10.0).round().max(1.0).min(max as f32) as u32
+}
+
+/// Tune Power as TCI's tune_drive percentage: of Max TX Power.
+fn tune_power_percent(connected: &ConnectedState) -> u32 {
+    if connected.max_tx_power_watts == 0 {
+        return 0;
+    }
+    ((tune_power_level(connected) * 100) as f32 / connected.max_tx_power_watts as f32).round() as u32
 }
 
 /// The receiver's audio pan (see spectrum::DemodParams::audio_pan): a

@@ -217,8 +217,8 @@ usual.
 - **TX Drive** replaces the TX Power slider: -60 to 0 dB, where 0 dB is
   the Pluto's full output -- only a few milliwatts, so an uplink needs an
   amplifier after it. The scroll wheel and the **TX Drive** MIDI control
-  move it in 1 dB steps. Tune and Two Tone use **Tune Power %** as a share
-  of that power.
+  move it in 1 dB steps. Tune and Two Tone use **Tune Power** (Settings →
+  TX), also in dB.
 - There's no power detector, so the watts meter, Max TX Power and PA
   Calibration are hidden.
 - The transmitter is powered down whenever you're not transmitting, so

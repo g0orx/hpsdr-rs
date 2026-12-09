@@ -564,7 +564,7 @@ The controls themselves:
   **MOX ON**, and a red **TRANSMITTING** label appears.
 - **TUNE** -- transmits a steady test tone, centered in the current filter
   passband (in CW, on the CW transmit frequency -- the dial plus or
-  minus the CW pitch, where keyed CW goes), at the reduced **Tune Power %** set in Settings → TX (not full
+  minus the CW pitch, where keyed CW goes), at the **Tune Power** set in Settings → TX, in watts (not
   TX Power) -- for safely tuning an antenna or amplifier.
 - **TWO TONE** -- transmits a two-tone test signal instead of a steady
   tone, also at Tune Power. This is required (not just an alternative) for
