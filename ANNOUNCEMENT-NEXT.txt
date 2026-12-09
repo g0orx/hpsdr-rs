@@ -1,0 +1,43 @@
+Subject: hpsdr-rs vX.Y.Z released
+
+hpsdr-rs vX.Y.Z is now available.
+
+Windows
+- The installer now allows hpsdr-rs through Windows Firewall, as the
+  Thetis installer does. Before, if the "allow access" question the
+  first time hpsdr-rs ran was cancelled, or the network to the radio was
+  one Windows calls Public, a Protocol 2 radio (ANAN, or a G2 running
+  p2app) was found but no signal came from it. Thanks to the user who
+  reported it and confirmed the cause. If you have this problem with an
+  older version, allow hpsdr-rs in Windows Security -> Firewall &
+  network protection -> Allow an app through firewall, for both Private
+  and Public.
+
+Receive
+- Waterfall Auto: the waterfall's levels follow the noise floor, with a
+  set contrast above it, so signals stand out on any band, from 160m to
+  QO-100. It's on for a radio new to hpsdr-rs; for one already set up,
+  click Auto in Settings -> Spectrum.
+
+General
+- If a radio is started but nothing arrives from it, "No data from the
+  radio" shows below the S-meter, with what to check.
+
+Manual
+- A new Quick Start chapter: hpsdr-rs runs on one computer, either your
+  own with any radio (including a G2 running p2app), or the G2's own
+  Raspberry Pi in place of p2app -- not both. With diagrams, and what to
+  check when a radio is found but no signal arrives.
+- Screenshots for the ANAN G2 chapter.
+
+Download (Linux, Raspberry Pi, Windows and macOS):
+  https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
+Full release notes are on the same page.
+
+Home page: https://g0orx.github.io/hpsdr-rs/
+Manual:    https://github.com/g0orx/hpsdr-rs/blob/master/docs/manual/README.md
+
+As always, bench-test into a dummy load at reduced drive before
+transmitting into an antenna.
+
+73, John G0ORX
