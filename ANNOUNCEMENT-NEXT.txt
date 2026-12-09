@@ -22,6 +22,8 @@ Receive
   Spectrum), 1 to 30 a second each: for example a lively trace over a
   slow waterfall that shows more time. The spectrum now really updates
   at the rate set; before, 10 a second was about 9.4.
+- With a transverter, the spectrum shows only its own band edges, not
+  those of the HF band its IF is in as well.
 
 Transmit
 - Tune Power is now in watts, as in Thetis: Tune and Two Tone transmit
