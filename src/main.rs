@@ -4944,6 +4944,18 @@ const LIGHT_THEME_FONT_WEIGHT: f32 = 500.0;
 /// keeps egui's own font, as it has always looked.
 fn fonts_for_theme(theme: egui::Theme) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
+    // The VFOs' small digits (see vfo_frequency_job): egui's Hack, lifted
+    // so they sit on the big digits' baseline.
+    if let Some(hack) = fonts.font_data.get("Hack").cloned() {
+        let lifted = (*hack).clone().tweak(egui::epaint::text::FontTweak {
+            y_offset_factor: -HACK_DESCENT_RATIO * (1.0 / VFO_SMALL_DIGITS_RATIO - 1.0),
+            ..Default::default()
+        });
+        fonts.font_data.insert(VFO_SMALL_FONT.to_owned(), Arc::new(lifted));
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(VFO_SMALL_FONT.into()), vec![VFO_SMALL_FONT.to_owned()]);
+    }
     if theme == egui::Theme::Light {
         fonts
             .font_data
@@ -4980,6 +4992,10 @@ impl HpsdrApp {
         // detection generally isn't available and egui was quietly
         // falling back to its own built-in dark default instead.
         ctx.set_theme(egui::ThemePreference::Dark);
+        // From the start, not just when ui() first sees the theme: the
+        // VFOs' small-digit font family must exist before anything draws
+        // with it (see fonts_for_theme).
+        ctx.set_fonts(fonts_for_theme(egui::Theme::Dark));
         // See with_orange_selection's own doc comment.
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             ctx.style_mut_of(theme, |style| {
@@ -7662,7 +7678,7 @@ impl eframe::App for HpsdrApp {
                                         let resp = ui
                                             .add(
                                                 egui::Label::new(
-                                                    egui::RichText::new(format_frequency(
+                                                    vfo_frequency_job(
                                                         // Transmitting through a
                                                         // repeater shift: show the
                                                         // frequency going out, as
@@ -7676,11 +7692,9 @@ impl eframe::App for HpsdrApp {
                                                         } else {
                                                             displayed_freq_hz
                                                         },
-                                                    ))
-                                                        .monospace()
-                                                        .size(28.0)
-                                                        .strong()
-                                                        .color(readable(ui, freq_a_color)),
+                                                        28.0,
+                                                        readable(ui, freq_a_color),
+                                                    ),
                                                 )
                                                 // CLICK (not just hover) --
                                                 // needed for
@@ -7938,14 +7952,12 @@ impl eframe::App for HpsdrApp {
                                                     // VFO B is stored as IF like VFO A's
                                                     // dial; show it in RF space through
                                                     // its own transverter (vfo_b_xvtr).
-                                                    egui::RichText::new(format_frequency(
+                                                    vfo_frequency_job(
                                                         (connected.vfo_b_frequency_hz as i64 + vfo_b_rf_offset_hz).max(0)
                                                             as u64,
-                                                    ))
-                                                    .monospace()
-                                                    .size(if compact { 22.0 } else { 28.0 })
-                                                    .strong()
-                                                    .color(readable(ui, freq_b_color)),
+                                                        if compact { 22.0 } else { 28.0 },
+                                                        readable(ui, freq_b_color),
+                                                    ),
                                                 )
                                                 .sense(egui::Sense::click()),
                                             )
@@ -17682,24 +17694,73 @@ const VFO_DIGIT_NOTCH: f32 = 40.0;
 /// step it.
 fn vfo_digit_under_pointer(ui: &egui::Ui, resp: &egui::Response, size: f32) -> Option<i64> {
     let pos = resp.hover_pos()?;
-    let w = ui.ctx().fonts_mut(|f| f.glyph_width(&egui::FontId::monospace(size), '0'));
-    if w <= 0.0 {
+    let width = |font: egui::FontId| ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0'));
+    let w = width(egui::FontId::monospace(size));
+    let small_w = width(vfo_small_font(size * VFO_SMALL_DIGITS_RATIO));
+    if w <= 0.0 || small_w <= 0.0 {
         return None;
     }
+    // The last VFO_SMALL_DIGITS are narrower (see vfo_frequency_job).
     let rect = resp.rect;
-    let k = ((rect.right() - pos.x) / w).floor() as i32;
-    let chars = (rect.width() / w).round() as i32;
+    let small = VFO_SMALL_DIGITS as f32 * small_w;
+    let from_right = rect.right() - pos.x;
+    let k = if from_right < small {
+        (from_right / small_w).floor() as i32
+    } else {
+        VFO_SMALL_DIGITS as i32 + ((from_right - small) / w).floor() as i32
+    };
+    let chars = VFO_SMALL_DIGITS as i32 + ((rect.width() - small) / w).round() as i32;
     if k < 0 || k >= chars || k == 6 {
         return None;
     }
     let power = if k < 6 { k } else { k - 1 } as u32;
-    let right = rect.right() - k as f32 * w;
+    // That digit's right edge and width.
+    let (right, digit_w) = if (k as usize) < VFO_SMALL_DIGITS {
+        (rect.right() - k as f32 * small_w, small_w)
+    } else {
+        (rect.right() - small - (k as usize - VFO_SMALL_DIGITS) as f32 * w, w)
+    };
     ui.painter().hline(
-        (right - w + 1.0)..=(right - 1.0),
+        (right - digit_w + 1.0)..=(right - 1.0),
         rect.bottom(),
         egui::Stroke::new(2.0, ui.visuals().strong_text_color()),
     );
     Some(10i64.pow(power))
+}
+
+/// How many of a VFO's last digits (the Hz) are drawn smaller, and how
+/// much smaller. REAL REQUEST (2026-12-09): the last 3 digits smaller,
+/// as many radios show the Hz, so the kHz stand out.
+const VFO_SMALL_DIGITS: usize = 3;
+const VFO_SMALL_DIGITS_RATIO: f32 = 0.7;
+
+/// The font family the small digits are drawn in (fonts_for_theme).
+/// REAL REPORT (2026-12-09): in plain Hack they sat 2 points low at size
+/// 28. vfo_frequency_job lines the two sizes up by their bottoms, which
+/// include the space below the baseline (the descent), and that's smaller
+/// for the small size; HACK_DESCENT_RATIO x the size difference is what
+/// they're lifted by.
+const VFO_SMALL_FONT: &str = "vfo-small-digits";
+
+/// Hack's descent as a fraction of its size (236/1000 units).
+const HACK_DESCENT_RATIO: f32 = 0.236;
+
+/// The small digits' font at `size`.
+fn vfo_small_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(VFO_SMALL_FONT.into()))
+}
+
+/// A VFO's frequency (format_frequency) in a monospace font of `size`,
+/// its last VFO_SMALL_DIGITS smaller and sitting on the same line.
+/// vfo_digit_under_pointer knows the two widths.
+fn vfo_frequency_job(hz: u64, size: f32, color: egui::Color32) -> egui::text::LayoutJob {
+    let text = format_frequency(hz);
+    let split = text.len() - VFO_SMALL_DIGITS;
+    let format = |font_id: egui::FontId| egui::TextFormat { font_id, color, valign: egui::Align::BOTTOM, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&text[..split], 0.0, format(egui::FontId::monospace(size)));
+    job.append(&text[split..], 0.0, format(vfo_small_font(size * VFO_SMALL_DIGITS_RATIO)));
+    job
 }
 
 /// Same accumulate-and-threshold pattern as frequency scroll-to-tune:
@@ -18913,11 +18974,7 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
                 });
                 let resp = ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format_frequency(dial_freq_hz.into()))
-                            .monospace()
-                            .size(28.0)
-                            .strong()
-                            .color(readable(ui, egui::Color32::GREEN)),
+                        vfo_frequency_job(dial_freq_hz.into(), 28.0, readable(ui, egui::Color32::GREEN)),
                     )
                     // Click, not just hover, for clicked()
                     // below; it still senses hover for scroll-to-tune.
@@ -19075,11 +19132,7 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
                 ui.label("VFO-B");
                 let resp = ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format_frequency(rx.vfo_b_frequency_hz.into()))
-                            .monospace()
-                            .size(28.0)
-                            .strong()
-                            .color(readable(ui, egui::Color32::GRAY)),
+                        vfo_frequency_job(rx.vfo_b_frequency_hz.into(), 28.0, readable(ui, egui::Color32::GRAY)),
                     )
                     .sense(egui::Sense::click()),
                 )
