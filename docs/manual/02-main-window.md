@@ -3,8 +3,8 @@
 # Main Window
 
 ![Main window overview: 20m with CTUN on, the spectrum and waterfall
-across the band, the S-meter, and Settings..., Add Receiver and Stop at
-the top](images/02-main-window-overview.png)
+across the band, the S-meter, and Settings..., Add Receiver, Power and
+Stop at the top](images/02-main-window-overview.png)
 
 ## Frequency display and tuning
 
@@ -335,8 +335,8 @@ e.g. `hpsdr-rs --fullscreen` (with the AppImage,
 `./hpsdr-rs-*.AppImage --fullscreen`). The window size saved for each radio
 isn't applied then. Settings opens in its own window over it, no bigger
 than the screen, its tabs scrolling when they don't fit. With no title
-bar to close the window, there's a **Quit** button beside **Stop** (in the
-compact layout, in **Menu**) and in the Discovery window, and **F11** leaves
+bar to close the window, there's a **Quit** button under **Power** and
+**Stop** (in the compact layout, in **Menu**) and in the Discovery window, and **F11** leaves
 fullscreen, or goes back to it.
 
 ## Bands and modes
@@ -786,9 +786,9 @@ Network](11-settings-network.md#tci-transceiver-control-interface)), and
 Discover's **Start powered off** opens a radio with Power off. Power isn't
 available for an [Ozy](19-ozy-usb.md).
 
-The **Stop** button, under **Settings...** and **Add Receiver** at the top
-of the window, disconnects from the radio
-and returns to the discovery window.
+The **Stop** button, beside **Power** under **Settings...** and **Add
+Receiver** at the top of the window, disconnects from the radio and
+returns to the discovery window.
 
 ---
 

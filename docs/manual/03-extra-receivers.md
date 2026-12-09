@@ -12,7 +12,8 @@ the main receiver and from each other.
 
 ## Adding a receiver
 
-Click **Add Receiver (n/max)**, below the S-meter on the main window. A new
+Click **Add Receiver (n/max)**, under **Settings...** at the top of the
+main window, to the left of the S-meter. A new
 window titled **Receiver N** opens. This button disappears (replaced by
 **All N receivers active**) once you've reached the radio's maximum
 receiver count.
