@@ -9950,7 +9950,13 @@ impl eframe::App for HpsdrApp {
                     // never hidden behind them -- see
                     // draw_band_edge_markers's own doc comment. Band
                     // edges first, so the dial line wins if they overlap.
-                    draw_band_edge_markers(ui.painter(), rect, view_center_hz, visible_half_span_hz, &connected.xvtrs);
+                    draw_band_edge_markers(
+                        ui.painter(),
+                        rect,
+                        view_center_hz,
+                        visible_half_span_hz,
+                        active_xvtr_name.as_deref().and_then(|n| connected.xvtrs.iter().find(|x| x.name == n)),
+                    );
                     // Thicker than a plain 1px stroke so it's still
                     // unambiguous where the trace crosses it, regardless
                     // of the display's DPI scaling.
@@ -17431,7 +17437,11 @@ fn db_grid_step(range_db: f32, plot_height: f32) -> f32 {
 /// (after zoom/pan), not necessarily the full captured sample-rate span
 /// -- see the caller's own visible_half_span_hz/pan_offset_hz for how
 /// that's derived.
-fn draw_band_edge_markers(painter: &egui::Painter, rect: egui::Rect, center_hz: f64, half_span_hz: f64, xvtrs: &[Xvtr]) {
+/// `xvtr` is the transverter in use, if any: then only its own edges are
+/// drawn, not the amateur bands its IF happens to overlap (a 2m
+/// transverter on a 28 MHz IF would otherwise show 10m's edges too), nor
+/// any other transverter's.
+fn draw_band_edge_markers(painter: &egui::Painter, rect: egui::Rect, center_hz: f64, half_span_hz: f64, xvtr: Option<&Xvtr>) {
     const BAND_EDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 140, 0);
     let draw_edge = |edge_hz: f64| {
         let offset_hz = edge_hz - center_hz;
@@ -17445,21 +17455,23 @@ fn draw_band_edge_markers(painter: &egui::Painter, rect: egui::Rect, center_hz: 
             egui::Stroke::new(2.0, BAND_EDGE_COLOR),
         );
     };
-    for band in &BANDS {
-        draw_edge(band.low_hz as f64);
-        draw_edge(band.high_hz as f64);
-    }
-    // XVTR edges are defined in RF space -- center_hz/half_span_hz here
-    // are real hardware IF, so shift each edge back by the transverter's
-    // own offset before the same position math (see Xvtr's doc comment:
-    // a pure additive shift, so this is the only conversion needed).
-    for xvtr in xvtrs {
-        if xvtr.name.is_empty() {
-            continue;
+    match xvtr {
+        // XVTR edges are defined in RF space -- center_hz/half_span_hz
+        // here are real hardware IF, so shift each edge back by the
+        // transverter's own offset before the same position math (see
+        // Xvtr's doc comment: a pure additive shift, so this is the only
+        // conversion needed).
+        Some(xvtr) => {
+            let offset = xvtr_rf_offset(xvtr) as f64;
+            draw_edge(xvtr.frequency_min_hz as f64 - offset);
+            draw_edge(xvtr.frequency_max_hz as f64 - offset);
         }
-        let offset = xvtr_rf_offset(xvtr) as f64;
-        draw_edge(xvtr.frequency_min_hz as f64 - offset);
-        draw_edge(xvtr.frequency_max_hz as f64 - offset);
+        None => {
+            for band in &BANDS {
+                draw_edge(band.low_hz as f64);
+                draw_edge(band.high_hz as f64);
+            }
+        }
     }
 }
 
@@ -19598,7 +19610,7 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
 
     // Band edges then the dial line, over the gridlines but under the
     // trace -- same order as the main window.
-    draw_band_edge_markers(ui.painter(), rect, view_center_hz, visible_half_span_hz, &[]);
+    draw_band_edge_markers(ui.painter(), rect, view_center_hz, visible_half_span_hz, None);
     ui.painter().line_segment(
         [egui::pos2(x_dial, rect.top()), egui::pos2(x_dial, rect.bottom())],
         egui::Stroke::new(2.0, egui::Color32::RED),
