@@ -40,9 +40,15 @@ automatically the first time you connect to a given radio.
 
 ## Tune Power
 
-The percentage (1-100%) of TX Power actually used while **TUNE** or **TWO
-TONE** is engaged from the main window -- keep this low for safe antenna/
-amplifier tuning rather than transmitting at full power.
+The power, in watts, that **TUNE** and **TWO TONE** transmit at, whatever
+**TX Power** is set to -- keep it low for safe antenna and amplifier
+tuning. It runs from 1 W to Max TX Power, and can be changed while Tune is
+on. A radio new to hpsdr-rs starts at a tenth of Max TX Power (10 W on a
+100 W radio, 1 W on a Hermes Lite 2). On a Pluto it's in dB, as its TX
+Drive. Saved per radio.
+
+Until 0.17 Tune Power was a percentage of TX Power. A radio set up then
+starts at the new default, so check it before tuning.
 
 **Tune on dial frequency** (off by default): Tune's carrier goes out on
 the TX dial frequency itself, as on many radios, instead of in the middle

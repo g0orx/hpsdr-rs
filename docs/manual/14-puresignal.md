@@ -101,7 +101,8 @@ It has to track the *real* envelope peak your radio produces at whatever
 drive level you're actually calibrating at -- it is **not** a fixed
 per-board constant to leave alone.
 
-1. Set **Tune Power %** (Settings → TX) low -- start around 10-15%.
+1. Set **Tune Power** (Settings → TX) low -- start around 10-15% of the
+   radio's maximum (10-15 W on a 100 W radio).
    PureSignal calibration works best at a low real TX drive level, not a
    normal operating power.
 2. Press **TWO TONE** on the main window (not **TUNE** -- a steady tone's
@@ -114,7 +115,7 @@ per-board constant to leave alone.
      still too far from the true peak -- recheck Measured peak TX and
      adjust again.
    - **Correcting** flickers on/off or never turns on despite Feedback
-     Level being nonzero: try nudging Tune Power % up or down a little and
+     Level being nonzero: try nudging Tune Power up or down a little and
      repeat from step 2 -- the exact drive level a clean calibration
      converges at is somewhat radio-dependent.
 

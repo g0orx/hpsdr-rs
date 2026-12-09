@@ -2,6 +2,10 @@
 
 - **Waterfall Auto** (Settings → Spectrum, and in each extra receiver's settings): the waterfall's Low follows the noise floor and High stays a set **Span** above it (20 dB to start with), so signals keep the same contrast on any band, antenna or attenuation, from 160m to QO-100. The floor is the level 20% of the waterfall is below, so a busy band full of strong signals doesn't push the weak ones into the black. It settles over a few seconds, catches up quickly after a band change, and holds while transmitting. On by default for a radio new to hpsdr-rs; a radio already set up keeps its own waterfall levels until you click **Auto**.
 
+## Transmit
+
+- **Tune Power is now in watts** (Settings → TX), as in Thetis: TUNE and TWO TONE transmit at that power whatever TX Power is set to, instead of a percentage of it. It can be changed while tuning, and TCI's `tune_drive` sets it as a percentage of Max TX Power. A radio starts at a tenth of Max TX Power (10 W on a 100 W radio, 1 W on a Hermes Lite 2); the old percentage isn't carried over, so **check Tune Power before you next tune**. On a Pluto it's in dB, as its TX Drive.
+
 ## Windows
 
 - The installer now allows hpsdr-rs through Windows Firewall, on every network profile, as Thetis's installer does. Before, if the "allow access" prompt the first time hpsdr-rs ran was cancelled, or the cable to the radio counted as a Public network, a Protocol 2 radio such as an ANAN-8000DLE was found but none of its receive data got through. Installing this version over an older one adds the rule (it shows as **hpsdr-rs**, Profile **All**, in Windows Defender Firewall's Inbound Rules); uninstalling removes it. Thanks to the user who reported it and confirmed the cause.

@@ -341,12 +341,14 @@ pub struct Config {
     /// Orion2). Missing (e.g. never set, or configs saved before this
     /// existed) falls back to main.rs's default_max_tx_power_watts.
     pub max_tx_power_watts: Option<u32>,
-    /// TX Power used while the Tune button is active, as a percentage
-    /// of whatever the TX Power slider was set to at the moment TUNE
-    /// was pressed (main.rs's pre_tune_power_watts) -- scales with
-    /// your normal operating power rather than being a fixed ceiling.
-    /// Missing falls back to a conservative 20%.
-    pub tune_power_percent: Option<u32>,
+    /// TX Power used while TUNE or TWO TONE is on, in watts, whatever the
+    /// TX Power slider is at (on a Pluto, its TX Drive step, 0 to
+    /// pluto::TX_DRIVE_STEPS). Missing: main.rs's default_tune_power.
+    /// (Until 0.17 it was tune_power_percent, a percentage of the TX
+    /// Power slider; an old config's value is ignored, not converted,
+    /// since what it came to depended on where the slider was.)
+    #[serde(default)]
+    pub tune_power_watts: Option<u32>,
     /// Tune on the TX dial frequency instead of the middle of the TX
     /// filter -- see tx::TxParams::tune_on_dial. Missing = false.
     pub tune_on_dial: Option<bool>,

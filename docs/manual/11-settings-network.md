@@ -107,7 +107,7 @@ streaming), both directly and through TCI Remote Compactor.
   button does.
 - **Clients can set** Tune (`tune`, with the same checks as the TUNE
   button), TX power (`drive`, a percentage of the radio's maximum), Tune
-  Power (`tune_drive`), the filter (`rx_filter_band`), volume (`volume`
+  Power (`tune_drive`, also a percentage of the radio's maximum), the filter (`rx_filter_band`), volume (`volume`
   or `rx_volume`, dB from -60 to 0), AGC (`agc_mode`, `agc_gain`) and
   squelch (`sql_enable`, `sql_level`), as in Thetis; sending one with
   only the receiver asks for its current value. hpsdr-rs's filters are a
