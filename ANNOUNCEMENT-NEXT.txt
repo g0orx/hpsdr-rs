@@ -18,6 +18,16 @@ Receive
   set contrast above it, so signals stand out on any band, from 160m to
   QO-100. It's on for a radio new to hpsdr-rs; for one already set up,
   click Auto in Settings -> Spectrum.
+- Separate update rates for the spectrum and the waterfall (Settings ->
+  Spectrum), 1 to 30 a second each: for example a lively trace over a
+  slow waterfall that shows more time. The spectrum now really updates
+  at the rate set; before, 10 a second was about 9.4.
+
+Transmit
+- Tune Power is now in watts, as in Thetis: Tune and Two Tone transmit
+  at that power whatever TX Power is set to. It starts at a tenth of the
+  radio's maximum (10 W on a 100 W radio), so check it before you next
+  tune.
 
 General
 - If a radio is started but nothing arrives from it, "No data from the
