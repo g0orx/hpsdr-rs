@@ -4495,6 +4495,8 @@ struct HpsdrApp {
     ui_prefs: config::UiPrefs,
     /// The theme last given to egui, to set it again only when it changes.
     applied_theme: Option<egui::ThemePreference>,
+    /// The theme the fonts were last set for (see fonts_for_theme).
+    applied_font_theme: Option<egui::Theme>,
     /// The main window's minimum size last sent, see main_window_min_size.
     applied_min_size: Option<egui::Vec2>,
     /// Whether the window has been checked against the screen's size yet
@@ -4909,6 +4911,61 @@ fn with_orange_selection(mut visuals: egui::Visuals) -> egui::Visuals {
     visuals
 }
 
+/// The Light theme with black text. REAL REPORT (2026-12-09): egui's own
+/// Light draws labels in mid grey (80) and button text in grey 60, hard to
+/// read on its light grey background. Labels, buttons and menus all go
+/// black; greyed-out (disabled) text follows, still fainter. See also
+/// fonts_for_theme: the thin font was the other half of it.
+fn with_dark_text(mut visuals: egui::Visuals) -> egui::Visuals {
+    let text = egui::Color32::BLACK;
+    let w = &mut visuals.widgets;
+    w.noninteractive.fg_stroke.color = text;
+    w.inactive.fg_stroke.color = text;
+    w.hovered.fg_stroke.color = egui::Color32::BLACK;
+    w.active.fg_stroke.color = egui::Color32::BLACK;
+    w.open.fg_stroke.color = egui::Color32::BLACK;
+    visuals
+}
+
+/// Ubuntu as a variable font (weights 100-800; fonts_for_theme picks
+/// one), under the Ubuntu Font Licence (assets/fonts/UFL.txt), as egui's
+/// own Ubuntu Light is.
+const UBUNTU_VARIABLE: &[u8] = include_bytes!("../assets/fonts/Ubuntu-Variable.ttf");
+
+/// The weight the Light theme's text is drawn at: Medium. Regular (400)
+/// was tried first and was still hard to read (2026-12-09).
+const LIGHT_THEME_FONT_WEIGHT: f32 = 500.0;
+
+/// egui's fonts, with Ubuntu Medium in place of its Ubuntu Light while
+/// the Light theme is showing. REAL REPORT (2026-12-09): even black, Light's
+/// text was hard to read -- Ubuntu Light's strokes are thin, which dark
+/// text on a light background shows up far more than light text on dark.
+/// Medium sets text about 2.4% wider than Light (Regular 0.6%). Dark
+/// keeps egui's own font, as it has always looked.
+fn fonts_for_theme(theme: egui::Theme) -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    if theme == egui::Theme::Light {
+        fonts
+            .font_data
+            .insert(
+                "Ubuntu-Medium".to_owned(),
+                Arc::new(egui::FontData::from_static(UBUNTU_VARIABLE).tweak(egui::epaint::text::FontTweak {
+                    coords: egui::epaint::text::VariationCoords::new([("wght", LIGHT_THEME_FONT_WEIGHT)]),
+                    ..Default::default()
+                })),
+            );
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            if let Some(list) = fonts.families.get_mut(&family) {
+                // Proportional first; Monospace keeps Hack first, as its
+                // fallback for symbols.
+                let at = if family == egui::FontFamily::Proportional { 0 } else { 1.min(list.len()) };
+                list.insert(at, "Ubuntu-Medium".to_owned());
+            }
+        }
+    }
+    fonts
+}
+
 impl HpsdrApp {
     fn new(ctx: &egui::Context) -> Self {
         // Pin the app to dark, rather than leaving egui's default
@@ -4927,6 +4984,9 @@ impl HpsdrApp {
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             ctx.style_mut_of(theme, |style| {
                 style.visuals = with_orange_selection(style.visuals.clone());
+                if theme == egui::Theme::Light {
+                    style.visuals = with_dark_text(style.visuals.clone());
+                }
             });
         }
         // The saved UI scale (see config::UiPrefs::zoom). egui applies it
@@ -4945,6 +5005,7 @@ impl HpsdrApp {
             main_window_geometry: None,
             ui_prefs,
             applied_theme: Some(egui::ThemePreference::Dark),
+            applied_font_theme: None,
             applied_min_size: None,
             checked_screen_fit: false,
         }
@@ -7071,6 +7132,12 @@ impl eframe::App for HpsdrApp {
         if Some(theme) != self.applied_theme {
             self.applied_theme = Some(theme);
             ui.ctx().set_theme(theme);
+        }
+        // The theme actually showing (System resolves to one of the two).
+        let showing = ui.ctx().theme();
+        if Some(showing) != self.applied_font_theme {
+            self.applied_font_theme = Some(showing);
+            ui.ctx().set_fonts(fonts_for_theme(showing));
         }
         // egui themes the root window itself, but on Windows its title bar
         // needs the same repaint as the secondary windows' at startup.

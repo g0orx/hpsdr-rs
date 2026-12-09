@@ -434,3 +434,5 @@ Issues and pull requests are welcome. A few things that'll help:
 ## License
 
 GNU General Public License, version 3 or (at your option) any later version -- see [LICENSE](LICENSE). It was version 2 or later until the ANAN G2 (Saturn) XDMA support, which is ported from piHPSDR's GPL-3.0-or-later Saturn code. WDSP, which hpsdr-rs statically links against, is GPL version 2 or later, so it can be used under version 3.
+
+The Ubuntu font built in for the Light theme (`assets/fonts/Ubuntu-Variable.ttf`, the Ubuntu font family 0.869) is under the Ubuntu Font Licence 1.0 -- see [assets/fonts/UFL.txt](assets/fonts/UFL.txt) -- as is the Ubuntu Light font egui itself builds in.
