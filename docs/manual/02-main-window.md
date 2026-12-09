@@ -632,7 +632,9 @@ The spectrum pane shows the live signal trace with a shaded band marking
 the current filter passband and a vertical line marking the dial frequency
 -- blue while receiving, red/orange while transmitting (see
 [Settings: Spectrum](16-settings-spectrum.md#while-transmitting) for what
-changes about this while Split is in use). Ten frequency-axis gridlines
+changes about this while Split is in use). Orange vertical lines mark the
+amateur band edges in view, or a transverter's own edges while one is in
+use ([XVTR](18-xvtr.md#using-a-configured-transverter)). Ten frequency-axis gridlines
 span the pane; the label at the very first and last one is skipped (the
 gridline itself still draws) since it would otherwise get clipped or hang
 off the edge. The waterfall pane below it shows the same signal scrolling

@@ -65,6 +65,10 @@ or to the slot's RF minimum the first time. While active:
   [CAT/rigctl/TCI](11-settings-network.md) frequency reporting all show the
   real RF frequency, even though the radio's actual hardware LO stays at
   the true IF underneath.
+- The spectrum's orange band-edge lines mark the transverter's own RF
+  Min/Max, not the edges of the HF band its IF sits in (10m, for a 2m
+  transverter on a 28 MHz IF). On an ordinary band, only the amateur band
+  edges show, never a transverter's.
 - Typing a frequency into VFO-A's keypad entry (click VFO-A) works in
   RF too: a frequency inside a configured transverter's RF range selects
   that transverter and tunes its IF. Up to 11 digits are accepted.
