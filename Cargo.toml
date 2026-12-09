@@ -161,6 +161,12 @@ winresource = "0.1"
 # dpkg-shlibdeps against the built binary to work out the real runtime
 # shared-lib dependencies (libfftw3-3, libasound2, libx11-6/libwayland,
 # etc.) rather than this list drifting out of sync by hand.
+# cargo wix (scripts/build-windows-release.ps1): wix/main.wxs's Windows
+# Firewall rule needs the WiX firewall extension, for both candle and light.
+[package.metadata.wix]
+compiler-args = ["-ext", "WixFirewallExtension"]
+linker-args = ["-ext", "WixFirewallExtension"]
+
 [package.metadata.deb]
 maintainer = "John Melton <john.d.melton@googlemail.com>"
 copyright = "2026, John Melton <john.d.melton@googlemail.com>"
