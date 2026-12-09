@@ -9,7 +9,8 @@ Settings..., Add Receiver, Power and Stop at the top](images/02-main-window-over
 ## Frequency display and tuning
 
 The large number near the top, in its own **VFO-A** box, is the current
-main VFO frequency (comma-grouped, in Hz) -- green normally, red while
+main VFO frequency, in MHz to the Hz (e.g. 14.074000), with the last 3
+digits (the Hz) smaller so the MHz and kHz stand out -- green normally, red while
 that VFO is the one actually transmitting (see
 [Split](#vfo-a--vfo-b--split) below). Beside **VFO-A**'s label are the band
 and [band stack](#band-stack) entry (e.g. **20m-1**) and the **VFO step**
