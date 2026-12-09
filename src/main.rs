@@ -17092,8 +17092,18 @@ fn power_button(ui: &mut egui::Ui, connected: &mut ConnectedState) {
     }
 }
 
+/// `show_power` is the normal layout (a column beside the VFOs); the
+/// compact layout's Menu has Power beside Duplex instead.
 fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_clicked: &mut bool, show_power: bool) {
-    if ui.button("Settings...").clicked() {
+    // Larger in the normal layout, as the button used most (a real
+    // request, 2026-12-09); the compact Menu keeps it plain.
+    let settings = if show_power {
+        let size = ui.text_style_height(&egui::TextStyle::Button) * 1.3;
+        egui::Button::new(egui::RichText::new("Settings...").size(size)).min_size(egui::vec2(130.0, 30.0))
+    } else {
+        egui::Button::new("Settings...")
+    };
+    if ui.add(settings).clicked() {
         connected.show_settings_window = !connected.show_settings_window;
     }
     // Used to be gated to protocol == 2 only -- P1 genuinely supports
@@ -17110,13 +17120,21 @@ fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_click
     } else {
         ui.weak(format!("All {max} receivers active"));
     }
-    // Compact: Power is beside Duplex instead, always on screen.
+    // Moved here from under the spectrum (2026-11-11, real request), and
+    // beside Power (2026-12-09, real request). Compact: Power is beside
+    // Duplex instead, always on screen.
+    let mut stop = |ui: &mut egui::Ui| {
+        if ui.button("Stop").clicked() {
+            *stop_clicked = true;
+        }
+    };
     if show_power {
-        power_button(ui, connected);
-    }
-    // Moved here from under the spectrum (2026-11-11, real request).
-    if ui.button("Stop").clicked() {
-        *stop_clicked = true;
+        ui.horizontal(|ui| {
+            power_button(ui, connected);
+            stop(ui);
+        });
+    } else {
+        stop(ui);
     }
     // Fullscreen has no title bar to close the window with.
     if FULLSCREEN.load(Ordering::Relaxed)
