@@ -7632,7 +7632,7 @@ impl eframe::App for HpsdrApp {
                         let name = connected.active_xvtr.clone().unwrap_or_else(|| key.clone());
                         format!("{name}-{}", bandstack_position(connected, &key) + 1)
                     };
-                    let vfo_row = |ui: &mut egui::Ui| {
+                    let mut vfo_row = |ui: &mut egui::Ui| {
                             // VFO A, boxed and labeled to match VFO B's own
                             // box below -- see ConnectedState::
                             // vfo_b_frequency_hz/split's doc comments for
@@ -7994,8 +7994,23 @@ impl eframe::App for HpsdrApp {
 
                             (freq_label, vfo_b_label)
                     };
-                    let (freq_label, vfo_b_label) =
-                        if narrow { ui.horizontal_wrapped(vfo_row).inner } else { ui.horizontal(vfo_row).inner };
+                    // The standard layout's row stops short of the S-meter
+                    // at the top right, and wraps if it's too long for that:
+                    // REAL REPORT (2026-12-10), on an 800-wide screen the
+                    // meter covered Settings..., Add Receiver, Power and
+                    // Stop. On a wide screen it fits on one line as before.
+                    let (freq_label, vfo_b_label) = if narrow {
+                        ui.horizontal_wrapped(vfo_row).inner
+                    } else if compact {
+                        ui.horizontal(vfo_row).inner
+                    } else {
+                        let width = (ui.available_width() - METER_AREA_WIDTH).max(0.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_max_width(width);
+                            vfo_row(ui)
+                        })
+                        .inner
+                    };
                     // Room for the S-meter beside VFO-B, which is taller.
                     if let Some(pos) = meter_pos {
                         let gap = pos.y + connected.meter_area_height - ui.cursor().top();
