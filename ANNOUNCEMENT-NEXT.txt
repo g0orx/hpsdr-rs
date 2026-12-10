@@ -38,6 +38,10 @@ General
 - Stop is now beside Power, and Settings... is larger.
 - The VFOs' last 3 digits (the Hz) are smaller, so the MHz and kHz
   stand out.
+- On a narrow screen, Settings..., Add Receiver, Power and Stop move
+  under the VFOs instead of under the S-meter.
+- A window left bigger than the screen it opens on (another screen or
+  resolution) now opens maximized, not hanging off the edges.
 
 Manual
 - A new Quick Start chapter: hpsdr-rs runs on one computer, either your

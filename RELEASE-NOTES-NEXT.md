@@ -20,6 +20,8 @@
 - **Light theme easier to read**: its text is now black instead of grey, in Ubuntu Medium (built in) instead of egui's thin Ubuntu Light. The Dark theme is unchanged.
 - **Stop is beside Power**, and **Settings...** is larger, at the top of the main window.
 - **The VFOs' last 3 digits (the Hz) are smaller**, so the MHz and kHz stand out, as on many radios. Scrolling over any digit still steps it.
+- **Small screens**: on a narrow screen (an 800-wide one, for example) Settings..., Add Receiver, Power and Stop go on a line of their own under the VFOs, instead of under the S-meter.
+- **The window fits the screen**: a main window last left bigger than the screen it opens on (saved on a bigger screen, at another resolution, or on the other of two screens) opens maximized instead of hanging off the edges; an extra receiver window is shrunk to fit.
 
 ## Manual
 
