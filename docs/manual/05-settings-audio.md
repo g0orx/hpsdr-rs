@@ -46,6 +46,22 @@ disable/re-enable transmit (Settings → TX).
   example, the main receiver can go to real speakers while an extra
   receiver feeds a virtual cable for a second decoder, or vice versa.
 
+## Virtual devices on Linux
+
+The sound server's own devices (PipeWire's or PulseAudio's) are at the top
+of both lists, under the names pavucontrol shows, including any virtual
+ones you've made. To send receive audio to another program, choose a
+virtual sink as the Output device and its **Monitor of ...** as that
+program's input. A device made while Settings is open appears within a few
+seconds. ALSA's own devices follow.
+
+If they're not listed, install ALSA's PulseAudio plugin and `pactl`, then
+restart hpsdr-rs:
+
+```
+sudo apt install libasound2-plugins pulseaudio-utils
+```
+
 ## No sound on Linux or a Raspberry Pi
 
 On Linux, **(System Default)** uses PipeWire's ALSA device (`pipewire`)

@@ -37,6 +37,7 @@ mod rigctl;
 mod rtlsdr;
 mod rx888;
 mod saturn;
+mod sound_server;
 mod spectrum;
 mod tci;
 mod transponder;
@@ -21472,6 +21473,8 @@ fn main() -> eframe::Result<()> {
     // builds, println!/eprintln! output would otherwise go nowhere.
     #[cfg(all(windows, not(debug_assertions)))]
     redirect_stdio_to_log_file();
+    // Sets an environment variable, so before anything starts a thread.
+    sound_server::init();
     // After the redirect, so on Windows its output lands in the log too.
     init_env_logger();
     // Which build this is and which diagnostic switches it can see, so a
