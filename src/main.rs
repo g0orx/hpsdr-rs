@@ -4889,6 +4889,25 @@ fn toggle_colours(ui: &egui::Ui, on: Option<egui::Color32>) -> (egui::Color32, e
 /// position only where the window system reports one (not on Wayland --
 /// see WindowGeometry). Both in egui points, zoom included, the units
 /// ViewportBuilder and ViewportCommand take them back in.
+/// Room a window's title bar and borders and the desktop's own panel take
+/// beyond its content (points): what a saved content size must leave free
+/// on the screen to fit on it whole.
+const WINDOW_CHROME_ALLOWANCE: egui::Vec2 = egui::vec2(16.0, 80.0);
+
+/// Whether a window whose content is `size` fits whole on `screen` (both
+/// points). An unknown screen size counts as fitting.
+fn fits_screen(size: egui::Vec2, screen: Option<egui::Vec2>) -> bool {
+    screen.map_or(true, |s| size.x + WINDOW_CHROME_ALLOWANCE.x <= s.x && size.y + WINDOW_CHROME_ALLOWANCE.y <= s.y)
+}
+
+/// `size` made small enough to fit whole on `screen` -- see fits_screen.
+fn shrink_to_screen(size: egui::Vec2, screen: Option<egui::Vec2>) -> egui::Vec2 {
+    match screen {
+        Some(s) => size.min((s - WINDOW_CHROME_ALLOWANCE).max(egui::Vec2::ZERO)),
+        None => size,
+    }
+}
+
 fn window_geometry_of(ui: &egui::Ui) -> WindowGeometry {
     let (outer, size) = ui.input(|i| (i.viewport().outer_rect, i.content_rect().size()));
     WindowGeometry {
@@ -7265,16 +7284,25 @@ impl eframe::App for HpsdrApp {
                     // the user moving/resizing the window themselves.
                     // Not when fullscreen, or on a small screen, where the
                     // window was maximized (see HpsdrApp::ui).
+                    // A size saved on a bigger screen (or a different
+                    // resolution, or another of two screens) that won't
+                    // fit on this one whole maximizes the window instead:
+                    // REAL REPORT (2026-12-10), a G2 with its own screen
+                    // and an HDMI one came back hanging off the edges,
+                    // the S-meter and the Zoom/Pan row cut off.
                     if let Some(g) = cfg
                         .window_geometry
                         .filter(|_| !FULLSCREEN.load(Ordering::Relaxed) && !small_screen())
                     {
-                        if let (Some(x), Some(y)) = (g.x, g.y) {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+                        let size = egui::vec2(g.width, g.height);
+                        if fits_screen(size, ui.input(|i| i.viewport().monitor_size)) {
+                            if let (Some(x), Some(y)) = (g.x, g.y) {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+                            }
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                        } else {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(true));
                         }
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                            g.width, g.height,
-                        )));
                     }
                     match connect_to_device(device, &cfg, powered) {
                         Ok(mut connected) => {
@@ -10742,8 +10770,12 @@ impl eframe::App for HpsdrApp {
                             // the control rows folded, a usable
                             // spectrum and waterfall.
                             .with_min_inner_size(extra_window_min_size(1.0, true));
+                    // A saved size too big for this screen is shrunk to
+                    // fit (see the main window's in DiscoveryAction::Start).
                     if let Some(g) = seed_geometry {
-                        viewport_builder = viewport_builder.with_inner_size([g.width, g.height]);
+                        let screen = ui.input(|i| i.viewport().monitor_size);
+                        viewport_builder =
+                            viewport_builder.with_inner_size(shrink_to_screen(egui::vec2(g.width, g.height), screen));
                         if let (Some(x), Some(y)) = (g.x, g.y) {
                             viewport_builder = viewport_builder.with_position([x, y]);
                         }
@@ -22124,5 +22156,21 @@ mod tests {
         // CW still lands exactly, un-rounded.
         let pitch = spectrum::cw_pitch_hz() as u32;
         assert_eq!(cw_center_click_freq(spectrum::Mode::Cwu, 7_030_123, offset), 7_030_123 - pitch);
+    }
+}
+
+#[cfg(test)]
+mod window_fit_tests {
+    use super::*;
+
+    #[test]
+    fn saved_window_size_against_the_screen() {
+        let screen = Some(egui::vec2(1280.0, 800.0));
+        assert!(fits_screen(egui::vec2(1200.0, 660.0), screen));
+        // Saved on a 1920x1080 screen.
+        assert!(!fits_screen(egui::vec2(1900.0, 990.0), screen));
+        assert!(fits_screen(egui::vec2(1900.0, 990.0), None));
+        assert_eq!(shrink_to_screen(egui::vec2(1900.0, 600.0), screen), egui::vec2(1264.0, 600.0));
+        assert_eq!(shrink_to_screen(egui::vec2(700.0, 400.0), screen), egui::vec2(700.0, 400.0));
     }
 }
