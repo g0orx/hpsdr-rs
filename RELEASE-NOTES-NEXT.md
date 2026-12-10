@@ -10,6 +10,8 @@
 
 - **Tune Power is now in watts** (Settings → TX), as in Thetis: TUNE and TWO TONE transmit at that power whatever TX Power is set to, instead of a percentage of it. It can be changed while tuning, and TCI's `tune_drive` sets it as a percentage of Max TX Power. A radio starts at a tenth of Max TX Power (10 W on a 100 W radio, 1 W on a Hermes Lite 2); the old percentage isn't carried over, so **check Tune Power before you next tune**. On a Pluto it's in dB, as its TX Drive.
 
+- **CW: the first element is no longer clipped** when a key, paddle or keyer (a Winkeyer, for example) is plugged into the radio's own CW jack, on a Protocol 2 radio (ANAN, or an ANAN G2). The radio starts transmitting as soon as it's keyed, before hpsdr-rs turns on MOX, but until then the PA wasn't enabled and the drive was 0, so the first dot or dash went out short or not at all (TI5 was copied as EI5). The PA and drive are now set in CW whenever transmitting is allowed on that frequency. Thanks to the user who reported it and tested the fix on a G2.
+
 ## Windows
 
 - The installer now allows hpsdr-rs through Windows Firewall, on every network profile, as Thetis's installer does. Before, if the "allow access" prompt the first time hpsdr-rs ran was cancelled, or the cable to the radio counted as a Public network, a Protocol 2 radio such as an ANAN-8000DLE was found but none of its receive data got through. Installing this version over an older one adds the rule (it shows as **hpsdr-rs**, Profile **All**, in Windows Defender Firewall's Inbound Rules); uninstalling removes it. Thanks to the user who reported it and confirmed the cause.
