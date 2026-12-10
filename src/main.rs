@@ -7632,7 +7632,10 @@ impl eframe::App for HpsdrApp {
                         let name = connected.active_xvtr.clone().unwrap_or_else(|| key.clone());
                         format!("{name}-{}", bandstack_position(connected, &key) + 1)
                     };
-                    let mut vfo_row = |ui: &mut egui::Ui| {
+                    // Set by vfo_row when the standard layout's Settings...,
+                    // Add Receiver, Power and Stop don't fit beside VFO-B.
+                    let mut station_buttons_below = false;
+                    let vfo_row = |ui: &mut egui::Ui| {
                             // VFO A, boxed and labeled to match VFO B's own
                             // box below -- see ConnectedState::
                             // vfo_b_frequency_hz/split's doc comments for
@@ -7987,30 +7990,32 @@ impl eframe::App for HpsdrApp {
                             // avoiding.
                             // In the compact layout these are in the Menu
                             // popup.
+                            // On a narrow screen they go on a line of their
+                            // own under the VFOs instead of under the S-meter
+                            // at the top right (REAL REPORT, 2026-12-10, an
+                            // 800-wide screen). Their width is last frame's.
                             if !compact {
-                                ui.add_space(12.0);
-                                ui.vertical(|ui| station_buttons(ui, connected, &mut stop_clicked, true));
+                                let width_id = egui::Id::new("station_buttons_width");
+                                let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(0.0);
+                                if ui.cursor().left() + 12.0 + width <= panel_right - METER_AREA_WIDTH {
+                                    ui.add_space(12.0);
+                                    let column =
+                                        ui.vertical(|ui| station_buttons(ui, connected, &mut stop_clicked, true));
+                                    let width = column.response.rect.width();
+                                    ui.ctx().data_mut(|d| d.insert_temp(width_id, width));
+                                } else {
+                                    station_buttons_below = true;
+                                }
                             }
 
                             (freq_label, vfo_b_label)
                     };
-                    // The standard layout's row stops short of the S-meter
-                    // at the top right, and wraps if it's too long for that:
-                    // REAL REPORT (2026-12-10), on an 800-wide screen the
-                    // meter covered Settings..., Add Receiver, Power and
-                    // Stop. On a wide screen it fits on one line as before.
-                    let (freq_label, vfo_b_label) = if narrow {
-                        ui.horizontal_wrapped(vfo_row).inner
-                    } else if compact {
-                        ui.horizontal(vfo_row).inner
-                    } else {
-                        let width = (ui.available_width() - METER_AREA_WIDTH).max(0.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.set_max_width(width);
-                            vfo_row(ui)
-                        })
-                        .inner
-                    };
+                    let (freq_label, vfo_b_label) =
+                        if narrow { ui.horizontal_wrapped(vfo_row).inner } else { ui.horizontal(vfo_row).inner };
+                    if station_buttons_below {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| station_buttons(ui, connected, &mut stop_clicked, true));
+                    }
                     // Room for the S-meter beside VFO-B, which is taller.
                     if let Some(pos) = meter_pos {
                         let gap = pos.y + connected.meter_area_height - ui.cursor().top();
