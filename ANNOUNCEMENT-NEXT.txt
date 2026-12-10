@@ -30,6 +30,9 @@ Transmit
   at that power whatever TX Power is set to. It starts at a tenth of the
   radio's maximum (10 W on a 100 W radio), so check it before you next
   tune.
+- CW with a key, paddle or keyer in the radio's own CW jack: the first
+  dot or dash is no longer clipped on a Protocol 2 radio (ANAN, or a
+  G2). Thanks to the user who reported it and tested the fix.
 
 General
 - If a radio is started but nothing arrives from it, "No data from the
