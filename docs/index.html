@@ -164,6 +164,7 @@ footer a { color: var(--accent); }
       <h2>Transmit</h2>
       <ul class="f">
         <li>Mic audio through WDSP's TX chain with ALC, compressor, TX equalizer and power/SWR/ALC meters. Also works with no local mic (CW, TCI audio, the radio's own mic).</li>
+        <li>Optional 20 dB boost on the radio's own mic input, for a mic with a low output (ANAN and Hermes radios).</li>
         <li>PureSignal PA linearisation on both protocols, switchable live.</li>
         <li>9-point PA calibration per band and a TX spectrum. Tune and the two-tone test transmit at their own Tune Power, in watts, whatever TX Power is set to.</li>
         <li>Dual VFO with Split and Duplex; the spectrum scale follows the TX frequency while transmitting.</li>
@@ -180,7 +181,7 @@ footer a { color: var(--accent); }
         <li>MIDI control surfaces with learn mode and Thetis Midi2Cat import.</li>
         <li>Raspberry Pi front panels: piHPSDR's Controller 1, 2 V1, 2 V2, the G2 V1 front panel and the G2 Ultra's serial front panel.</li>
         <li>Open-collector outputs, filter boards (Alex, Apollo, Charly25, N2ADR), per-band RX/TX antennas, HL2 IO board and audio codec add-on.</li>
-        <li>Selectable audio devices, for virtual audio cables.</li>
+        <li>Selectable audio devices, for virtual audio cables, including virtual devices made in PipeWire or PulseAudio on Linux.</li>
       </ul>
     </section>
 
