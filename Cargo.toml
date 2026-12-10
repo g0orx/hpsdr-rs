@@ -185,6 +185,9 @@ priority = "optional"
 # $auto covers what the binary links; libxkbcommon(-x11) are loaded by
 # winit at runtime (dlopen), so cargo-deb can't see them (issue #14).
 depends = "$auto, libxkbcommon0, libxkbcommon-x11-0"
+# To list PipeWire/PulseAudio's own devices, virtual ones included, in
+# Settings -> Audio (src/sound_server.rs).
+recommends = "libasound2-plugins, pulseaudio-utils"
 # Debian revision suffix (the "-N" after the crate version in the built
 # .deb's filename/package version) -- defaults to "1" when unset.
 # Bump this on its own, independent of [package]'s `version` above,

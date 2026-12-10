@@ -50,9 +50,8 @@ const INPUT_CHANNELS: u16 = 1;
 /// disconnected/erroring device) rather than failing the whole list
 /// over one bad entry.
 pub fn list_output_devices() -> Vec<String> {
-    let host = cpal::default_host();
-    match host.output_devices() {
-        Ok(devices) => devices.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string())).collect(),
+    match devices(&cpal::default_host(), true) {
+        Ok(devices) => devices.iter().filter_map(|d| d.description().ok().map(|desc| desc.name().to_string())).collect(),
         Err(e) => {
             eprintln!("audio: failed to enumerate output devices: {e}");
             Vec::new()
@@ -60,13 +59,33 @@ pub fn list_output_devices() -> Vec<String> {
     }
 }
 
+/// Every output (or input) device the pickers offer: on Linux the sound
+/// server's own first, virtual ones included (see sound_server.rs), then
+/// ALSA's.
+fn devices(host: &cpal::Host, output: bool) -> Result<Vec<cpal::Device>, cpal::DevicesError> {
+    crate::sound_server::refresh();
+    let ours = |d: &cpal::Device| d.id().ok().and_then(|id| crate::sound_server::is_output(&id.1));
+    let (server, others): (Vec<_>, Vec<_>) = host.devices()?.partition(|d| ours(d).is_some());
+    // The server's are known to be one or the other; asking cpal opens
+    // the device to find out.
+    Ok(server
+        .into_iter()
+        .filter(|d| ours(d) == Some(output))
+        .chain(others.into_iter().filter(|d| if output { d.supports_output() } else { d.supports_input() }))
+        .collect())
+}
+
+/// The device the pickers list as `name`.
+fn device_named(host: &cpal::Host, name: &str, output: bool) -> Option<cpal::Device> {
+    devices(host, output).ok()?.into_iter().find(|d| d.description().is_ok_and(|desc| desc.name() == name))
+}
+
 /// Same as list_output_devices, for input-capable devices (e.g. a real
 /// mic, or on Windows, "CABLE Output (VB-Audio Virtual Cable)" if
 /// installed) -- for the TX audio source picker in Settings -> Audio.
 pub fn list_input_devices() -> Vec<String> {
-    let host = cpal::default_host();
-    match host.input_devices() {
-        Ok(devices) => devices.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string())).collect(),
+    match devices(&cpal::default_host(), false) {
+        Ok(devices) => devices.iter().filter_map(|d| d.description().ok().map(|desc| desc.name().to_string())).collect(),
         Err(e) => {
             eprintln!("audio: failed to enumerate input devices: {e}");
             Vec::new()
@@ -251,12 +270,7 @@ impl AudioOutput {
         let host = cpal::default_host();
         let mut fell_back = false;
         let device = match device_name {
-            Some(name) => host
-                .output_devices()
-                .ok()
-                .and_then(|mut devices| {
-                    devices.find(|d| d.description().is_ok_and(|desc| desc.name() == name))
-                })
+            Some(name) => device_named(&host, name, true)
                 .map(|d| (d, false))
                 .or_else(|| {
                     eprintln!(
@@ -1310,10 +1324,7 @@ impl MicInput {
         let host = cpal::default_host();
         let mut fell_back = false;
         let (device, sound_server) = match selected_device_name {
-            Some(name) => host
-                .input_devices()
-                .ok()
-                .and_then(|mut devices| devices.find(|d| d.description().is_ok_and(|desc| desc.name() == name)))
+            Some(name) => device_named(&host, name, false)
                 .map(|d| (d, false))
                 .or_else(|| {
                     eprintln!(
