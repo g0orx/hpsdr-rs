@@ -4997,6 +4997,21 @@ fn fonts_for_theme(theme: egui::Theme) -> egui::FontDefinitions {
     fonts
 }
 
+/// Scroll bars that show whenever there's more to scroll to, wide enough
+/// for a finger. egui's default ones are invisible until a mouse pointer is
+/// over the area, which never happens on a touch screen. REAL REPORT (G2
+/// Ultra): nothing showed that the Settings window scrolls.
+fn visible_scroll_bars() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 14.0,
+        handle_min_length: 40.0,
+        // The text color: the default handle color is close to the
+        // background's.
+        foreground_color: true,
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
 impl HpsdrApp {
     fn new(ctx: &egui::Context) -> Self {
         // Pin the app to dark, rather than leaving egui's default
@@ -5022,6 +5037,7 @@ impl HpsdrApp {
                 if theme == egui::Theme::Light {
                     style.visuals = with_dark_text(style.visuals.clone());
                 }
+                style.spacing.scroll = visible_scroll_bars();
             });
         }
         // The saved UI scale (see config::UiPrefs::zoom). egui applies it

@@ -760,6 +760,8 @@ Below the meter:
   radio the log says which of the radio's ports did answer. See
   [Quick Start: Found, but no signal](00-quick-start.md#found-but-no-signal).
 - **Settings...** opens the [Settings window](11-settings-network.md).
+  When a tab doesn't all fit, scroll bars show at its right or bottom edge;
+  on a touch screen, drag them or the page itself.
 - **Add Receiver (n/max)** adds another independent receiver window (see
   [Extra Receivers](03-extra-receivers.md)) -- hidden once you've reached
   the radio's maximum receiver count, replaced with **All N receivers
