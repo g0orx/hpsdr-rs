@@ -759,6 +759,15 @@ impl CwKeyerValues {
     }
 }
 
+/// Whether the radio's own CW keyer may key the transmitter now: CW mode,
+/// transmit enabled and the TX frequency allowed, set by main.rs every
+/// frame. Protocol 2 then sends the drive level while receiving too, so
+/// the radio has it when a key or paddle on its own jack goes down,
+/// before this app hears about it and raises MOX. Out of band it stays 0,
+/// as deskHPSDR's new_protocol.c does. REAL REPORT (2026-12-10): with the
+/// drive 0 until MOX, the first element of every over was clipped.
+pub static KEYER_DRIVE_ALLOWED: AtomicBool = AtomicBool::new(false);
+
 pub struct RadioSession {
     pub iq_buffers: Vec<Arc<Mutex<VecDeque<IqSample>>>>,
     pub frequency_hz: Arc<AtomicU32>,
@@ -8444,12 +8453,12 @@ fn p2_high_priority_packet(
     }
 
     // TX frequency (bytes 329..333) and TX drive/power level (byte
-    // 345, 0-255) -- both confirmed by the user. Drive is gated on
-    // mox_on (0 when receiving), matching the confirmed reference --
-    // it computes power as 0 whenever not transmitting, tx_drive only
-    // while keyed.
+    // 345, 0-255). The caller gives 0 for drive while receiving, unless
+    // the radio's own CW keyer may key the transmitter (see
+    // KEYER_DRIVE_ALLOWED): then the drive has to be there before the
+    // key goes down, as deskHPSDR sends it.
     p[329..333].copy_from_slice(&phase_word(tx_freq_hz).to_be_bytes());
-    p[345] = if mox_on { tx_drive } else { 0 };
+    p[345] = tx_drive;
 
     // Open Collector outputs -- high-priority byte 1401. BUG FIX:
     // never written at all before this, staying at the zero-
@@ -8537,15 +8546,26 @@ fn p2_high_priority_packet(
     // fitting curves to were never actually the clean internal
     // PA-coupled signal PureSignal needs, no matter how the DSP side is
     // tuned.
-    const ALEX1_TR_RELAY: u16 = 0x0800; // upper half of ALEX_TX_RELAY (bit 27)
-    const ALEX1_PS_BIT: u16 = 0x0004; // upper half of ALEX_PS_BIT (bit 18)
-    let mut alex1_upper: u16 = 0;
-    if !disable_pa {
-        alex1_upper |= ALEX1_TR_RELAY;
-    }
-    if puresignal_enabled {
-        alex1_upper |= ALEX1_PS_BIT;
-    }
+    // REAL REPORT (2026-12-10, G2 Ultra, a Winkeyer into the radio's CW
+    // jack): the first element of every over was clipped -- "TI5" copied
+    // as "EI5". Only TR_RELAY and PS_BIT were here, not the TX antenna
+    // and low-pass filter bits deskHPSDR also puts in ("the state they
+    // would have during transmit"). With no TX antenna bit set, the
+    // firmware (p2app; see saturn::xdma's high_priority) ignores these
+    // bytes and enables the PA from 1432's word, whose T/R bit is set
+    // only once MOX arrives from here -- so when the radio's own keyer
+    // went to TX first, the PA stayed off until this app mirrored the
+    // key into MOX. Now the whole upper half of alex0 as if transmitting.
+    let alex1_upper = (alex0_word(
+        primary_freq,
+        rx_antenna,
+        tx_antenna,
+        true,
+        disable_pa,
+        puresignal_enabled,
+        is_orion2,
+        new_pa_board,
+    ) >> 16) as u16;
     p[1428..1430].copy_from_slice(&alex1_upper.to_be_bytes());
 
     p
@@ -9048,10 +9068,14 @@ fn p2_sender_loop(
         let rx_antenna_now = rx_antenna.load(Ordering::Relaxed);
         let tx_antenna_now = tx_antenna.load(Ordering::Relaxed);
         let new_pa_board_now = new_pa_board.load(Ordering::Relaxed);
-        let drive = drive_byte_for_watts(
-            tx_power_watts.load(Ordering::Relaxed) as f32,
-            f32::from_bits(pa_gain_db.load(Ordering::Relaxed)),
-        );
+        let drive = if mox_on || KEYER_DRIVE_ALLOWED.load(Ordering::Relaxed) {
+            drive_byte_for_watts(
+                tx_power_watts.load(Ordering::Relaxed) as f32,
+                f32::from_bits(pa_gain_db.load(Ordering::Relaxed)),
+            )
+        } else {
+            0
+        };
         // BUG FIX: this used to be `puresignal_enabled.then_some(mox_on)`
         // with `puresignal_enabled` meaning "wire capacity reserved at
         // all" (only true for sessions that started with PS on) -- so
