@@ -4997,6 +4997,21 @@ fn fonts_for_theme(theme: egui::Theme) -> egui::FontDefinitions {
     fonts
 }
 
+/// Scroll bars that show whenever there's more to scroll to, wide enough
+/// for a finger. egui's default ones are invisible until a mouse pointer is
+/// over the area, which never happens on a touch screen. REAL REPORT (G2
+/// Ultra): nothing showed that the Settings window scrolls.
+fn visible_scroll_bars() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 14.0,
+        handle_min_length: 40.0,
+        // The text color: the default handle color is close to the
+        // background's.
+        foreground_color: true,
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
 impl HpsdrApp {
     fn new(ctx: &egui::Context) -> Self {
         // Pin the app to dark, rather than leaving egui's default
@@ -5022,6 +5037,7 @@ impl HpsdrApp {
                 if theme == egui::Theme::Light {
                     style.visuals = with_dark_text(style.visuals.clone());
                 }
+                style.spacing.scroll = visible_scroll_bars();
             });
         }
         // The saved UI scale (see config::UiPrefs::zoom). egui applies it
@@ -5260,6 +5276,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 .mic_bias_enabled
                 .store(cfg.mic_bias_enabled.unwrap_or(false), Ordering::Relaxed);
             session.mic_ptt_on_tip.store(cfg.mic_ptt_on_tip.unwrap_or(false), Ordering::Relaxed);
+            radio::MIC_BOOST.store(cfg.mic_boost.unwrap_or(false), Ordering::Relaxed);
             let spectrum = SpectrumHandle::start(
                 0,
                 Arc::clone(&session.iq_buffers[0]),
@@ -14088,6 +14105,22 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
 
+                                    if radio::has_mic_boost(connected.device.board) {
+                                        let mut mic_boost = radio::MIC_BOOST.load(Ordering::Relaxed);
+                                        if ui
+                                            .checkbox(&mut mic_boost, "Radio Mic Boost (20 dB)")
+                                            .on_hover_text(
+                                                "Adds 20 dB of gain in the radio to its own mic input, for a \
+                                                 mic with a low output. It doesn't change the local PC mic \
+                                                 or TCI audio. Turn Mic gain down before switching it on.",
+                                            )
+                                            .changed()
+                                        {
+                                            radio::MIC_BOOST.store(mic_boost, Ordering::Relaxed);
+                                            settings_changed = true;
+                                        }
+                                    }
+
                                     ui.add_space(8.0);
                                     ui.horizontal(|ui| {
                                         ui.label("FM deviation:");
@@ -15768,6 +15801,7 @@ impl eframe::App for HpsdrApp {
                         mic_ptt_on_tip: Some(
                             connected.session.mic_ptt_on_tip.load(std::sync::atomic::Ordering::Relaxed),
                         ),
+                        mic_boost: Some(radio::MIC_BOOST.load(std::sync::atomic::Ordering::Relaxed)),
                         window_geometry: self.main_window_geometry,
                         ctun: Some(connected.ctun),
                         ctun_frequency_hz: Some(connected.ctun_frequency_hz),
