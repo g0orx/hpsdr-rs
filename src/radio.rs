@@ -768,6 +768,29 @@ impl CwKeyerValues {
 /// drive 0 until MOX, the first element of every over was clipped.
 pub static KEYER_DRIVE_ALLOWED: AtomicBool = AtomicBool::new(false);
 
+/// 20 dB boost on the radio's own mic input (Settings -> TX), as
+/// piHPSDR's "Radio Mic Boost": off by default, set from the radio's saved
+/// settings when it's started. P1: command 0x12's C2 bit 0x01, not sent to
+/// a Hermes Lite, whose C2 bits mean other things. P2 (and the G2 over
+/// XDMA, which decodes the same packet): TX-specific byte 50 bit 0x02.
+pub static MIC_BOOST: AtomicBool = AtomicBool::new(false);
+
+/// Whether MIC_BOOST does anything on this board: the same list as
+/// piHPSDR's tx_menu.c, plus the G2. An Ozy's Penny sets its codec over
+/// I2C instead (ozy.rs's init_penny_codec, always with the boost).
+pub fn has_mic_boost(board: Boards) -> bool {
+    matches!(
+        board,
+        Boards::Metis
+            | Boards::Hermes
+            | Boards::Hermes2
+            | Boards::Angelia
+            | Boards::Orion
+            | Boards::Orion2
+            | Boards::Saturn
+    )
+}
+
 pub struct RadioSession {
     pub iq_buffers: Vec<Arc<Mutex<VecDeque<IqSample>>>>,
     pub frequency_hz: Arc<AtomicU32>,
@@ -5601,8 +5624,8 @@ fn p1_build_packet(
             // as a raw byte (correct for P2's confirmed-linear byte
             // 345, but not what P1 actually expects), which very
             // plausibly explains persistent "0 watts" TX output even
-            // with a nonzero drive setting. Mic boost not tracked --
-            // left off. `c1_drive` (computed once above, before this
+            // with a nonzero drive setting. Mic boost: see MIC_BOOST.
+            // `c1_drive` (computed once above, before this
             // match, since fill_tx_payload below needs the paired
             // tx_drive_scale regardless of which C&C register is
             // active this packet) is HL2's quantized 16-step
@@ -5676,6 +5699,7 @@ fn p1_build_packet(
             } else {
                 (0x00, 0x00, 0x00)
             };
+            let c2 = if !is_hermes_lite && MIC_BOOST.load(Ordering::Relaxed) { c2 | 0x01 } else { c2 };
             (0x12, c1, c2, c3, c4)
         }
         4 => {
@@ -8270,6 +8294,7 @@ fn p2_tx_specific_packet(
     mic_ptt_enabled: bool,
     mic_bias_enabled: bool,
     mic_ptt_on_tip: bool,
+    mic_boost: bool,
     mox_on: bool,
     ps_tx_attenuation: u8,
     // See RadioSession::cw_keyer/cw_mode_active's doc comments.
@@ -8343,12 +8368,15 @@ fn p2_tx_specific_packet(
     // engine -- worked correctly) matches this exact known bug.
     p[13] = cw_keyer.ptt_delay_byte();
 
-    // Byte 50 -- mic/line routing flags: bits 0x01 (mic_linein) and
-    // 0x02 (mic_boost) still left at 0/unimplemented (not requested).
+    // Byte 50 -- mic/line routing flags: bit 0x01 (mic_linein) still
+    // left at 0/unimplemented (not requested). Bit 0x02: see MIC_BOOST.
     // Bits 0x04/0x08/0x10 confirmed against piHPSDR's new_protocol.c --
     // see RadioSession::mic_ptt_enabled/mic_bias_enabled/
     // mic_ptt_on_tip's doc comments for what each means.
     let mut b50 = 0u8;
+    if mic_boost {
+        b50 |= 0x02;
+    }
     if !mic_ptt_enabled {
         b50 |= 0x04;
     }
@@ -9108,6 +9136,7 @@ fn p2_sender_loop(
                 mic_ptt_enabled.load(Ordering::Relaxed),
                 mic_bias_enabled.load(Ordering::Relaxed),
                 mic_ptt_on_tip.load(Ordering::Relaxed),
+                MIC_BOOST.load(Ordering::Relaxed),
                 mox_on,
                 ps_tx_atten,
                 CwKeyerValues::load(&cw_keyer),

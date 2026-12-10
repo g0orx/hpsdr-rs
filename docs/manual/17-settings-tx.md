@@ -204,6 +204,12 @@ Chooses where TX audio comes from:
   microphone, ignoring both the radio's mic input and TCI audio. Useful as
   a workaround if a particular TCI client's audio streaming has problems.
 
+**Radio Mic Boost (20 dB)** adds 20 dB of gain, in the radio, to its own
+mic input, for a mic with a low output. It's off to start with, saved per
+radio, and has no effect on the local mic or TCI audio. Turn **Mic gain** down
+before switching it on, then set it again. It isn't shown for a radio
+without the setting, such as a Hermes Lite 2.
+
 ## FM deviation
 
 The peak deviation when transmitting FM: **5 kHz (wide)**, the default,

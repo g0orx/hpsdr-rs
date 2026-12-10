@@ -523,6 +523,9 @@ pub struct Config {
     pub mic_bias_enabled: Option<bool>,
     #[serde(default)]
     pub mic_ptt_on_tip: Option<bool>,
+    /// See radio::MIC_BOOST (Settings -> TX). Missing means off.
+    #[serde(default)]
+    pub mic_boost: Option<bool>,
     /// Main window's position/size as last seen for THIS radio -- keyed
     /// per-MAC (like the rest of this file) rather than globally, so
     /// each physical radio can reopen its window wherever it was last
