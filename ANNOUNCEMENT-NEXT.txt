@@ -51,6 +51,9 @@ General
 - Scroll bars in Settings and other windows now show whenever there's
   more to scroll to, and are wide enough for a finger. Before, they
   never showed on a touch screen.
+- Linux: Settings -> Audio now lists PipeWire's and PulseAudio's own
+  devices, including virtual ones you've made, under the names
+  pavucontrol shows.
 
 Manual
 - A new Quick Start chapter: hpsdr-rs runs on one computer, either your

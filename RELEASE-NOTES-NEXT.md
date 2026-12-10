@@ -27,6 +27,7 @@
 - **Small screens**: on a narrow screen (an 800-wide one, for example) Settings..., Add Receiver, Power and Stop go on a line of their own under the VFOs, instead of under the S-meter.
 - **The window fits the screen**: a main window last left bigger than the screen it opens on (saved on a bigger screen, at another resolution, or on the other of two screens) opens maximized instead of hanging off the edges; an extra receiver window is shrunk to fit.
 - **Scroll bars you can see on a touch screen**: in Settings and every other window that scrolls, the scroll bars now show whenever there's more to scroll to, and are wide enough to drag with a finger. Before, they only appeared with a mouse pointer over them, so on a touch screen (a G2 Ultra's, for example) nothing showed that Settings scrolls.
+- **Virtual audio devices on Linux** (Settings → Audio, and each extra receiver's Output device): PipeWire's and PulseAudio's own devices are now listed first, under the names pavucontrol shows, including virtual ones you've made and each output's **Monitor of ...** as an input. Before, only ALSA's devices were listed. It needs `libasound2-plugins` and `pulseaudio-utils`, which the .deb recommends, so apt normally installs them with it.
 
 ## Manual
 
