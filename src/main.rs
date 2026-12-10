@@ -6230,6 +6230,15 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
     // PTT on its own.
     let cw_mode_now = cw_mode_selected && !connected.cw_stuck_key_lockout;
     connected.session.cw_mode_active.store(cw_mode_now, std::sync::atomic::Ordering::Relaxed);
+    radio::KEYER_DRIVE_ALLOWED.store(
+        cw_mode_now
+            && connected.tx_enabled
+            && tx_frequency_allowed(
+                connected.session.tx_frequency_hz.load(Ordering::Relaxed),
+                connected.allow_out_of_band_tx.load(Ordering::Relaxed),
+            ),
+        Ordering::Relaxed,
+    );
     // CW break-in: mirror the radio's own real-time keyed/
     // PTT status (session.cw_ptt_active) directly into
     // session.mox, so the app's own UI/TX-audio-muting/etc.
