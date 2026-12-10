@@ -101,7 +101,7 @@ radio (ANAN, G2 with p2app) sends its receive data from other ports,
 which the computer can treat as new incoming traffic and block. Check:
 
 - **Windows Firewall.** The installer allows hpsdr-rs through Windows
-  Firewall (from the release after 0.17.0). With an older installer,
+  Firewall (from 0.18.0). With an older installer,
   Windows asks the first time hpsdr-rs runs whether to allow it; if that
   was cancelled, it's blocked. In Windows
   Security → **Firewall & network protection** → **Allow an app through

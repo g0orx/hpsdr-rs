@@ -1,3 +1,5 @@
+**Thank you to everyone who has helped test hpsdr-rs so far**: trying test builds, reporting problems, sending logs and recordings, and checking the fixes on your own radios. Much of what works today, on radios I don't have, is down to you.
+
 ## Receive
 
 - **Waterfall Auto** (Settings → Spectrum, and in each extra receiver's settings): the waterfall's Low follows the noise floor and High stays a set **Span** above it (20 dB to start with), so signals keep the same contrast on any band, antenna or attenuation, from 160m to QO-100. The floor is the level 20% of the waterfall is below, so a busy band full of strong signals doesn't push the weak ones into the black. It settles over a few seconds, catches up quickly after a band change, and holds while transmitting. On by default for a radio new to hpsdr-rs; a radio already set up keeps its own waterfall levels until you click **Auto**.

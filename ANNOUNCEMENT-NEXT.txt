@@ -1,6 +1,11 @@
-Subject: hpsdr-rs vX.Y.Z released
+Subject: hpsdr-rs v0.18.0 released
 
-hpsdr-rs vX.Y.Z is now available.
+hpsdr-rs v0.18.0 is now available.
+
+Thank you to everyone who has helped test hpsdr-rs so far: trying test
+builds, reporting problems, sending logs and recordings, and checking
+the fixes on your own radios. Much of what works today, on radios I
+don't have, is down to you.
 
 Windows
 - The installer now allows hpsdr-rs through Windows Firewall, as the
@@ -63,7 +68,7 @@ Manual
 - Screenshots for the ANAN G2 chapter.
 
 Download (Linux, Raspberry Pi, Windows and macOS):
-  https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
+  https://github.com/g0orx/hpsdr-rs/releases/tag/v0.18.0
 Full release notes are on the same page.
 
 Home page: https://g0orx.github.io/hpsdr-rs/

@@ -753,7 +753,7 @@ Below the meter:
   (ANAN, a G2 running p2app) sends its receive data from ports that
   hpsdr-rs never sends to, which a firewall treats as new incoming
   traffic. The Windows installer allows hpsdr-rs through Windows Firewall
-  for every network profile (from the release after 0.17.0); otherwise, or
+  for every network profile (from 0.18.0); otherwise, or
   with another firewall, allow hpsdr-rs for both private and public
   networks. Also check for a second network connection on the same
   network, such as Wi-Fi as well as a cable, or a VPN. For a Protocol 2
