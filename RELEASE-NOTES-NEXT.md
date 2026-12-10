@@ -12,6 +12,8 @@
 
 - **CW: the first element is no longer clipped** when a key, paddle or keyer (a Winkeyer, for example) is plugged into the radio's own CW jack, on a Protocol 2 radio (ANAN, or an ANAN G2). The radio starts transmitting as soon as it's keyed, before hpsdr-rs turns on MOX, but until then the PA wasn't enabled and the drive was 0, so the first dot or dash went out short or not at all (TI5 was copied as EI5). The PA and drive are now set in CW whenever transmitting is allowed on that frequency. Thanks to the user who reported it and tested the fix on a G2.
 
+- **Radio Mic Boost (20 dB)** (Settings → TX, under TX audio source): 20 dB more gain, in the radio, on its own mic input, for a mic with a low output, as in piHPSDR. Off to start with and saved per radio; the local mic and TCI audio aren't affected. Turn Mic gain down before switching it on. Not shown for a radio without the setting, such as a Hermes Lite 2.
+
 ## Windows
 
 - The installer now allows hpsdr-rs through Windows Firewall, on every network profile, as Thetis's installer does. Before, if the "allow access" prompt the first time hpsdr-rs ran was cancelled, or the cable to the radio counted as a Public network, a Protocol 2 radio such as an ANAN-8000DLE was found but none of its receive data got through. Installing this version over an older one adds the rule (it shows as **hpsdr-rs**, Profile **All**, in Windows Defender Firewall's Inbound Rules); uninstalling removes it. Thanks to the user who reported it and confirmed the cause.
@@ -24,6 +26,7 @@
 - **The VFOs' last 3 digits (the Hz) are smaller**, so the MHz and kHz stand out, as on many radios. Scrolling over any digit still steps it.
 - **Small screens**: on a narrow screen (an 800-wide one, for example) Settings..., Add Receiver, Power and Stop go on a line of their own under the VFOs, instead of under the S-meter.
 - **The window fits the screen**: a main window last left bigger than the screen it opens on (saved on a bigger screen, at another resolution, or on the other of two screens) opens maximized instead of hanging off the edges; an extra receiver window is shrunk to fit.
+- **Scroll bars you can see on a touch screen**: in Settings and every other window that scrolls, the scroll bars now show whenever there's more to scroll to, and are wide enough to drag with a finger. Before, they only appeared with a mouse pointer over them, so on a touch screen (a G2 Ultra's, for example) nothing showed that Settings scrolls.
 
 ## Manual
 

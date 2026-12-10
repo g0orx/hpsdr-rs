@@ -33,6 +33,9 @@ Transmit
 - CW with a key, paddle or keyer in the radio's own CW jack: the first
   dot or dash is no longer clipped on a Protocol 2 radio (ANAN, or a
   G2). Thanks to the user who reported it and tested the fix.
+- Radio Mic Boost (Settings -> TX): 20 dB more gain on the radio's own
+  mic input, for a mic with a low output. Off to start with; turn Mic
+  gain down before switching it on. Not for the Hermes Lite 2.
 
 General
 - If a radio is started but nothing arrives from it, "No data from the
@@ -45,6 +48,9 @@ General
   under the VFOs instead of under the S-meter.
 - A window left bigger than the screen it opens on (another screen or
   resolution) now opens maximized, not hanging off the edges.
+- Scroll bars in Settings and other windows now show whenever there's
+  more to scroll to, and are wide enough for a finger. Before, they
+  never showed on a touch screen.
 
 Manual
 - A new Quick Start chapter: hpsdr-rs runs on one computer, either your
