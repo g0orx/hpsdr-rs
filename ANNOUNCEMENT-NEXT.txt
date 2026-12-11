@@ -8,6 +8,9 @@ General
   another, on a small screen or with the main window full screen.
 - Settings: the Spectrum tab is now Display, as it has the UI scale,
   theme and layout too, and the tabs are in alphabetical order.
+- hpsdr-rs --help lists the command-line options and environment
+  variables, and --version shows the version. An unknown option is now
+  reported instead of silently ignored.
 
 Audio
 - Each audio device is listed once in Settings -> Audio. On Linux a
