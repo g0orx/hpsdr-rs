@@ -3656,7 +3656,7 @@ struct ConnectedState {
     drag_tune_accum_hz: f64,
     sample_rate: u32,
     db_low: f32,
-    /// "Auto" mode for the Spectrum Low slider (Settings -> Spectrum):
+    /// "Auto" mode for the Spectrum Low slider (Settings -> Display):
     /// when on, db_low is continuously overwritten each frame (RX only,
     /// not while transmitting -- see the TX range's own doc comment for
     /// why TX is a fundamentally different scenario) from a smoothed
@@ -3680,7 +3680,7 @@ struct ConnectedState {
     db_high: f32,
     waterfall_db_low: f32,
     waterfall_db_high: f32,
-    /// Waterfall "Auto" (Settings -> Spectrum): waterfall_db_low follows
+    /// Waterfall "Auto" (Settings -> Display): waterfall_db_low follows
     /// the noise floor (see WaterfallAutoTracker) and waterfall_db_high
     /// sits waterfall_auto_span_db above it, so signals keep the same
     /// contrast on any band, antenna or attenuation. RX only, like
@@ -3690,7 +3690,7 @@ struct ConnectedState {
     waterfall_auto: bool,
     waterfall_auto_span_db: f32,
     waterfall_auto_tracker: WaterfallAutoTracker,
-    /// Settings -> Spectrum's (Spectrum rate, Waterfall rate), frames a
+    /// Settings -> Display's (Spectrum rate, Waterfall rate), frames a
     /// second, as handed to spectrum::set_display_rates.
     display_rates: (u32, u32),
     /// Spectrum/waterfall display range while transmitting -- see
@@ -3705,7 +3705,7 @@ struct ConnectedState {
     /// height, adjustable via the drag handle between them -- see
     /// Config::spectrum_waterfall_ratio's doc comment.
     spectrum_waterfall_ratio: f32,
-    /// Whether the waterfall is drawn at all (Settings -> Spectrum). When
+    /// Whether the waterfall is drawn at all (Settings -> Display). When
     /// off, the spectrum trace takes the full spectrum+waterfall height
     /// (no divider drawn either) instead of sharing it per
     /// spectrum_waterfall_ratio. Defaults to on -- this project's own
@@ -4506,7 +4506,7 @@ struct HpsdrApp {
     checked_screen_fit: bool,
 }
 
-/// Settings -> Spectrum's Theme choice (config::ThemeChoice as a u8). A
+/// Settings -> Display's Theme choice (config::ThemeChoice as a u8). A
 /// global, like the other settings the Settings window and HpsdrApp::ui
 /// both need: Settings sets it, HpsdrApp::ui applies and saves it.
 static THEME_CHOICE: AtomicU8 = AtomicU8::new(0);
@@ -4519,7 +4519,7 @@ fn theme_choice() -> config::ThemeChoice {
     }
 }
 
-/// Whether the main window uses the compact layout: Settings -> Spectrum's
+/// Whether the main window uses the compact layout: Settings -> Display's
 /// Layout (config::UiPrefs::layout, LAYOUT_CHOICE), with Auto decided by
 /// the screen's size each frame in HpsdrApp::ui. Globals like THEME_CHOICE.
 static COMPACT_LAYOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -7131,7 +7131,7 @@ impl eframe::App for HpsdrApp {
     // https://github.com/emilk/egui/blob/main/CHANGELOG.md (0.35.0).
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Keep the UI scale for next time, however it was changed:
-        // Settings -> Spectrum's UI Scale or Ctrl - / Ctrl + / Ctrl 0.
+        // Settings -> Display's UI Scale or Ctrl - / Ctrl + / Ctrl 0.
         let zoom = ui.ctx().zoom_factor();
         let choice = theme_choice();
         // F11 toggles fullscreen (see FULLSCREEN), as in a web browser.
@@ -7174,7 +7174,7 @@ impl eframe::App for HpsdrApp {
             self.ui_prefs.layout = layout;
             self.ui_prefs.save();
         }
-        // Dark, Light or the computer's own (Settings -> Spectrum's Theme).
+        // Dark, Light or the computer's own (Settings -> Display's Theme).
         let theme = match choice {
             config::ThemeChoice::Dark => egui::ThemePreference::Dark,
             config::ThemeChoice::Light => egui::ThemePreference::Light,
@@ -7516,7 +7516,7 @@ impl eframe::App for HpsdrApp {
                     None
                 };
 
-                // "Auto" Low (Settings -> Spectrum) -- see
+                // "Auto" Low (Settings -> Display) -- see
                 // ConnectedState::db_low_auto's doc comment. RX only:
                 // spectrum_row is tx_spectrum's data while transmitting,
                 // which isn't a "find the noise floor" scenario (see the
@@ -9492,7 +9492,7 @@ impl eframe::App for HpsdrApp {
                     // alone, with the waterfall off, can go shorter.
                     let spectrum_waterfall_height = (ui.available_height() - below_waterfall_reserve)
                         .max(if connected.waterfall_enabled { 120.0 } else { SPECTRUM_ONLY_MIN_HEIGHT });
-                    // Waterfall disabled (Settings -> Spectrum): give the
+                    // Waterfall disabled (Settings -> Display): give the
                     // spectrum trace the FULL combined height instead of
                     // its ratio-based share -- no divider to drag against
                     // when there's nothing below it to divide.
@@ -10120,7 +10120,7 @@ impl eframe::App for HpsdrApp {
                         draw_freq_hover_tooltip(ui.painter(), pos, hover_freq_shown);
                     }
 
-                    // Waterfall disabled (Settings -> Spectrum): skip the
+                    // Waterfall disabled (Settings -> Display): skip the
                     // divider, the whole waterfall pane, and its click/
                     // drag/scroll/zoom/texture handling entirely -- the
                     // CW panel (below, runs either way) just uses the
@@ -10997,18 +10997,18 @@ impl eframe::App for HpsdrApp {
                                     (SettingsTab::About, "About"),
                                     (SettingsTab::Antenna, "Antenna"),
                                     (SettingsTab::Audio, "Audio"),
+                                    (SettingsTab::Controller, "Controller"),
                                     (SettingsTab::Cw, "CW"),
+                                    (SettingsTab::Spectrum, "Display"),
                                     (SettingsTab::Diversity, "Diversity"),
                                     (SettingsTab::Equalizer, "Equalizer"),
                                     (SettingsTab::Firmware, "Firmware"),
                                     (SettingsTab::Midi, "MIDI"),
-                                    (SettingsTab::Controller, "Controller"),
                                     (SettingsTab::Network, "Network"),
                                     (SettingsTab::OpenCollector, "Open Collector"),
                                     (SettingsTab::PaCalibration, "PA Calibration"),
                                     (SettingsTab::PureSignal, "PureSignal"),
                                     (SettingsTab::Agc, "RX"),
-                                    (SettingsTab::Spectrum, "Spectrum"),
                                     (SettingsTab::Tx, "TX"),
                                     (SettingsTab::Xvtr, "XVTR"),
                                 ] {
@@ -16556,7 +16556,7 @@ const AUTO_DB_LOW_MIN_EDGE_EXCLUDE: usize = 4;
 /// visibly moving".
 const AUTO_DB_LOW_SMOOTHING_ALPHA: f32 = 0.01;
 
-/// Waterfall "Auto" (Settings -> Spectrum): the noise floor it follows
+/// Waterfall "Auto" (Settings -> Display): the noise floor it follows
 /// is this percentile of the newest waterfall row's levels (edges excluded, as Auto
 /// Low's). Not the minimum (Thetis's Waterfall AGC), which dips on single
 /// quiet bins and leaves the noise too bright, nor the average
@@ -19553,7 +19553,7 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
     // the control rows folded, still shows Zoom/Pan.
     let spectrum_waterfall_height = (ui.available_height() - zoom_pan_reserve)
         .max(if rx.waterfall_enabled { 120.0 } else { SPECTRUM_ONLY_MIN_HEIGHT });
-    // Waterfall disabled (Settings -> Spectrum): give the spectrum trace
+    // Waterfall disabled (Settings -> Display): give the spectrum trace
     // the FULL combined height -- see the main receiver's identical
     // treatment for the full reasoning.
     let spectrum_height = if rx.waterfall_enabled {
@@ -19743,7 +19743,7 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
         draw_freq_hover_tooltip(ui.painter(), pos, hover_freq.into());
     }
 
-    // Waterfall disabled (Settings -> Spectrum): skip the divider, the
+    // Waterfall disabled (Settings -> Display): skip the divider, the
     // whole waterfall pane, and its click/drag/scroll/texture handling
     // entirely -- see the main receiver's identical treatment.
     let waterfall_bottom = if rx.waterfall_enabled {
@@ -19942,7 +19942,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
     ui.horizontal(|ui| {
         for (tab, label) in [
             (SettingsTab::Agc, "RX"),
-            (SettingsTab::Spectrum, "Spectrum"),
+            (SettingsTab::Spectrum, "Display"),
             (SettingsTab::Equalizer, "EQ"),
         ] {
             if ui.selectable_label(rx.settings_tab == tab, label).clicked() {
@@ -21797,7 +21797,7 @@ mod tests {
         }
     }
 
-    /// Settings -> Spectrum's Spectrum rate and Waterfall rate, through
+    /// Settings -> Display's Spectrum rate and Waterfall rate, through
     /// the real WDSP analyzer: noise in at real time for a few seconds,
     /// trace frames and waterfall lines counted. Like snr_reads, on
     /// demand: `cargo test --release display_rates -- --ignored`.

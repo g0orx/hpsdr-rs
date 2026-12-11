@@ -1,10 +1,10 @@
 [← RX](15-settings-rx.md) | [Index](README.md) | [TX →](17-settings-tx.md)
 
-# Settings: Spectrum
+# Settings: Display
 
-Open **Settings...** from the main window, then the **Spectrum** tab.
+Open **Settings...** from the main window, then the **Display** tab.
 
-![Spectrum settings tab](images/05-spectrum-tab.png)
+![Display settings tab](images/05-spectrum-tab.png)
 
 ## UI Scale
 
@@ -87,7 +87,7 @@ all looking the same. **On by default** for a radio new to hpsdr-rs; a
 radio set up before it keeps its own levels until you turn it on. It isn't followed while
 transmitting, or for a second after, and turning it off leaves the
 sliders where it had them. Extra receivers have their own, in their
-Settings → Spectrum.
+Settings → Display.
 
 ## Update rates
 

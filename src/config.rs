@@ -75,7 +75,7 @@ pub struct Config {
     /// WATERFALL_AUTO_SPAN_DB.
     #[serde(default)]
     pub waterfall_auto_span_db: Option<f32>,
-    /// Settings -> Spectrum's Spectrum rate and Waterfall rate, frames a
+    /// Settings -> Display's Spectrum rate and Waterfall rate, frames a
     /// second (see spectrum::set_display_rates). Missing =
     /// spectrum::DEFAULT_DISPLAY_FPS.
     #[serde(default)]
@@ -89,7 +89,7 @@ pub struct Config {
     /// height -- draggable via the divider between them. Missing falls
     /// back to their old fixed 150/350 proportions.
     pub spectrum_waterfall_ratio: Option<f32>,
-    /// Whether the waterfall is drawn at all (Settings -> Spectrum) --
+    /// Whether the waterfall is drawn at all (Settings -> Display) --
     /// see ConnectedState::waterfall_enabled's doc comment. Missing
     /// (a config saved before this existed) falls back to on, this
     /// feature's default.
@@ -1075,7 +1075,7 @@ pub fn ps_corr_path(mac: [u8; 6]) -> Option<PathBuf> {
 #[derive(Serialize, Deserialize, Default)]
 pub struct UiPrefs {
     /// egui's zoom factor: the whole interface, every window, scaled on
-    /// top of the desktop's own display scale. Set in Settings -> Spectrum
+    /// top of the desktop's own display scale. Set in Settings -> Display
     /// (UI Scale) or with Ctrl - / Ctrl + / Ctrl 0. REAL REPORT: on an RPi
     /// whose desktop scaled everything up, text was so big that extra
     /// receiver windows wouldn't fit on the screen, and egui's Ctrl -
@@ -1085,7 +1085,7 @@ pub struct UiPrefs {
     /// Spectrum). Missing in older files: Dark, as before.
     #[serde(default)]
     pub theme: ThemeChoice,
-    /// Settings -> Spectrum's Layout: the compact layout is for small
+    /// Settings -> Display's Layout: the compact layout is for small
     /// screens such as the 7" 800x480 Raspberry Pi display (the control
     /// rows open as popups from a toolbar under the spectrum). Auto (the
     /// default) picks it on a small screen.

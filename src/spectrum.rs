@@ -46,10 +46,10 @@ const SPECTRUM_WIDTH: i32 = 1024;
 const ZOOM: i32 = 1;
 /// The analyzer's frame rate when a channel opens: the default spectrum
 /// and waterfall rate. run() moves it to the faster of the two rates set
-/// in Settings -> Spectrum (see set_display_rates).
+/// in Settings -> Display (see set_display_rates).
 const SPECTRUM_FPS: f32 = 10.0;
 
-/// Settings -> Spectrum's Spectrum rate and Waterfall rate: trace frames
+/// Settings -> Display's Spectrum rate and Waterfall rate: trace frames
 /// and waterfall lines a second, for every receiver and the TX spectrum.
 /// REAL REQUEST (2026-12-09): one setting for each. Until then both were
 /// fixed at SPECTRUM_FPS. The window repaints at about 30 Hz, hence the
