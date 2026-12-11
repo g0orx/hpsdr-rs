@@ -21457,8 +21457,10 @@ fn redirect_stdio_to_log_file() {
 /// Only when stderr is a socket (the journal) or a character device that
 /// isn't a terminal (/dev/null). A terminal, a pipe (`hpsdr-rs | tee`)
 /// or a file someone redirected to (`2> out.txt`) is left alone, so
-/// output still goes where it was sent. A desktop writing to
-/// ~/.xsession-errors gives a file too, so that one is left alone.
+/// output still goes where it was sent -- except the file
+/// ~/.xsession-errors, where an X session (Raspberry Pi OS's desktop
+/// among them, REAL REPORT 2026-12-11 on an RPi 5) sends every program
+/// it starts.
 #[cfg(target_os = "linux")]
 fn redirect_menu_launch_to_log_file() {
     use std::io::IsTerminal;
@@ -21477,7 +21479,7 @@ fn redirect_menu_launch_to_log_file() {
             Err(_) => true,
         },
         Err(_) => true,
-    };
+    } || session_log(std::fs::read_link("/proc/self/fd/2").ok().as_deref());
     if !to_log {
         return;
     }
@@ -21495,6 +21497,15 @@ fn redirect_menu_launch_to_log_file() {
         libc::dup2(file.as_raw_fd(), libc::STDOUT_FILENO);
         libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);
     }
+}
+
+/// Whether stderr's file (its path, from /proc/self/fd/2) is the desktop
+/// session's log, ~/.xsession-errors -- possibly ".old", the name it's
+/// moved to at the next login -- rather than a file chosen on purpose.
+#[cfg(target_os = "linux")]
+fn session_log(path: Option<&std::path::Path>) -> bool {
+    path.and_then(|p| p.file_name())
+        .is_some_and(|name| name == ".xsession-errors" || name == ".xsession-errors.old")
 }
 
 /// Whether winit is using native Wayland (main() clears WAYLAND_DISPLAY
@@ -22464,6 +22475,13 @@ mod command_line_tests {
         assert_eq!(args(&["--fulscreen", "-psn_0_12345"]), Ok(false));
         assert!(args(&["--fullscreen", "--help"]).unwrap_err().contains("--fullscreen"));
         assert!(args(&["-V"]).unwrap_err().starts_with(&format!("hpsdr-rs {}", env!("CARGO_PKG_VERSION"))));
+        #[cfg(target_os = "linux")]
+        {
+            use std::path::Path;
+            assert!(session_log(Some(Path::new("/home/pi/.xsession-errors"))));
+            assert!(!session_log(Some(Path::new("/home/pi/out.txt"))));
+            assert!(!session_log(None));
+        }
         // Every environment variable read outside the tests is listed.
         for var in ["HPSDR_FORCE_X11", "WGPU_BACKEND", "HPSDR_PRESENT_MODE", "HPSDR_LOG", "HPSDR_TXEND_TRACE"] {
             assert!(help_text().contains(var), "{var}");

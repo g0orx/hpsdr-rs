@@ -49,7 +49,8 @@ status lines, warnings, and the reason if it stops -- to a log file:
 terminal, it prints there instead, as before; so does output sent
 somewhere on purpose, such as `hpsdr-rs 2> out.txt`. (Before the release
 after 0.18.0 there was no log file: from the menu the output went
-wherever the desktop sent it, on Ubuntu to the journal, seen with
+wherever the desktop sent it: on Raspberry Pi OS to `~/.xsession-errors`,
+on Ubuntu to the journal, seen with
 `journalctl --user -t hpsdr-rs.desktop -b`.)
 
 ### On a Raspberry Pi
