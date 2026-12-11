@@ -1,4 +1,4 @@
-[← PureSignal](14-puresignal.md) | [Index](README.md) | [Spectrum →](16-settings-spectrum.md)
+[← PureSignal](14-puresignal.md) | [Index](README.md) | [Display →](16-settings-spectrum.md)
 
 # Settings: RX
 
@@ -125,4 +125,4 @@ Each extra receiver has its own, in its own RX settings.
 
 ---
 
-[← PureSignal](14-puresignal.md) | [Index](README.md) | [Spectrum →](16-settings-spectrum.md)
+[← PureSignal](14-puresignal.md) | [Index](README.md) | [Display →](16-settings-spectrum.md)

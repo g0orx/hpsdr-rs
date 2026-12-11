@@ -1,4 +1,4 @@
-[← Spectrum](16-settings-spectrum.md) | [Index](README.md) | [XVTR →](18-xvtr.md)
+[← Display](16-settings-spectrum.md) | [Index](README.md) | [XVTR →](18-xvtr.md)
 
 # Settings: TX
 
@@ -255,4 +255,4 @@ is refused as for the MOX button.
 
 ---
 
-[← Spectrum](16-settings-spectrum.md) | [Index](README.md) | [XVTR →](18-xvtr.md)
+[← Display](16-settings-spectrum.md) | [Index](README.md) | [XVTR →](18-xvtr.md)

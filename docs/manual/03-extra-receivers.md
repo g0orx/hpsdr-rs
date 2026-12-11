@@ -93,7 +93,7 @@ so simultaneous recordings from different receivers never collide.
 ## Extra receiver Settings
 
 Each extra receiver's **Settings...** opens its own settings window with
-three tabs -- **RX**, **Spectrum**, **EQ** -- a subset of the main window's
+three tabs -- **RX**, **Display**, **EQ** -- a subset of the main window's
 tabs, since things like Network, Audio (main output only), TX, PA
 Calibration, PureSignal, and Diversity are session-wide, not per-receiver:
 
@@ -105,8 +105,8 @@ Calibration, PureSignal, and Diversity are session-wide, not per-receiver:
   picker (same device list and fallback behavior as the main window's
   [Audio tab](05-settings-audio.md)) -- so this receiver can play to a
   different device than the main receiver.
-- **Spectrum** -- display range and waterfall palette, same as the main
-  window's Spectrum tab (no separate TX range here, since extra receivers
+- **Display** -- display range and waterfall palette, same as the main
+  window's Display tab (no separate TX range here, since extra receivers
   never transmit).
 - **EQ** -- its own independent [graphic equalizer](08-equalizer.md),
   RX-only.

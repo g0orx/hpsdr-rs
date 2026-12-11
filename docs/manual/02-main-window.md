@@ -297,7 +297,7 @@ Audio 30 dB, with MOX directly below](images/02-controls-minimized.png)
 For a small screen such as the 7" 800x480 Raspberry Pi display, the compact
 layout keeps the VFOs and meter at the top and gives the rest of the window
 to the spectrum and waterfall. It's used by itself on a screen smaller than
-1000x600, or always or never with Settings → Spectrum → **Layout**
+1000x600, or always or never with Settings → Display → **Layout**
 (**Auto**, **Compact** or **Standard**). On a screen that small the window
 opens maximized, and the size saved for each radio isn't applied. The control rows
 open one at a time from a toolbar of large buttons under the spectrum:
@@ -633,14 +633,14 @@ tone in the red TX filter](images/02-tx-active.png)
 The spectrum pane shows the live signal trace with a shaded band marking
 the current filter passband and a vertical line marking the dial frequency
 -- blue while receiving, red/orange while transmitting (see
-[Settings: Spectrum](16-settings-spectrum.md#while-transmitting) for what
+[Settings: Display](16-settings-spectrum.md#while-transmitting) for what
 changes about this while Split is in use). Orange vertical lines mark the
 amateur band edges in view, or a transverter's own edges while one is in
 use ([XVTR](18-xvtr.md#using-a-configured-transverter)). Ten frequency-axis gridlines
 span the pane; the label at the very first and last one is skipped (the
 gridline itself still draws) since it would otherwise get clipped or hang
 off the edge. The waterfall pane below it shows the same signal scrolling
-over time, colored by the selected palette (Settings → Spectrum).
+over time, colored by the selected palette (Settings → Display).
 
 Drag the thin divider between the two panes to adjust how much vertical
 space each gets.

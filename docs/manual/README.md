@@ -22,7 +22,7 @@ from source and project status, see the [top-level README](../../README.md).
 13. [Settings: PA Calibration](13-pa-calibration.md) -- per-band power calibration
 14. [Settings: PureSignal](14-puresignal.md) -- PA linearization setup and calibration procedure
 15. [Settings: RX](15-settings-rx.md) -- sample rate, ADC/antenna, RX attenuation/gain, AGC, noise blanker/reduction
-16. [Settings: Spectrum](16-settings-spectrum.md) -- display range, waterfall palette
+16. [Settings: Display](16-settings-spectrum.md) -- UI scale, theme, layout, display range, waterfall Auto, update rates, palette
 17. [Settings: TX](17-settings-tx.md) -- TX power, mic source, safety notes
 18. [Settings: XVTR](18-xvtr.md) -- defining transverters (IF-to-RF band conversion)
 19. [Ozy USB](19-ozy-usb.md) -- connecting the original Ozy/Mercury/Penny hardware over USB (new, unconfirmed)
