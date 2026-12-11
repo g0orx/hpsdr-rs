@@ -55,6 +55,14 @@ virtual sink as the Output device and its **Monitor of ...** as that
 program's input. A device made while Settings is open appears within a few
 seconds. ALSA's own devices follow.
 
+ALSA offers each sound card several ways (`hw:`, `plughw:`, `hdmi:`,
+`dmix:` and others), all under the card's name. Each name is listed once,
+and opens the way most likely to work alongside other programs: the
+card's own default (`sysdefault:`), or `plughw:`, which converts to any
+rate and format the card needs. (Before the release after 0.18.0 a card
+could be listed many times, and picking it could fall back to the
+system default.)
+
 If they're not listed, install ALSA's PulseAudio plugin and `pactl`, then
 restart hpsdr-rs:
 
