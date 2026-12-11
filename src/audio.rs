@@ -68,11 +68,50 @@ fn devices(host: &cpal::Host, output: bool) -> Result<Vec<cpal::Device>, cpal::D
     let (server, others): (Vec<_>, Vec<_>) = host.devices()?.partition(|d| ours(d).is_some());
     // The server's are known to be one or the other; asking cpal opens
     // the device to find out.
-    Ok(server
+    let devices: Vec<cpal::Device> = server
         .into_iter()
         .filter(|d| ours(d) == Some(output))
         .chain(others.into_iter().filter(|d| if output { d.supports_output() } else { d.supports_input() }))
-        .collect())
+        .collect();
+    let names: Vec<(String, String)> = devices
+        .iter()
+        .map(|d| {
+            let id = d.id().map(|id| id.1).unwrap_or_default();
+            let name = d.description().map(|desc| desc.name().to_string()).unwrap_or_default();
+            (id, name)
+        })
+        .collect();
+    let keep = one_per_name(&names);
+    Ok(devices.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, d)| d).collect())
+}
+
+/// Which of `devices` ((ALSA id, name) pairs) the pickers list: one per
+/// name, the one most likely to open, in the place of the first with that
+/// name. REAL REPORT (2026-12-10): ALSA offers each sound card as hw:,
+/// plughw:, hdmi:, dmix:, front:, surround..: and more, all with the same
+/// name, so a name could be listed a dozen times. A choice is saved by
+/// name, and used to open the first of them -- often hw:, which can't open
+/// while anything else (PipeWire) is using the card.
+fn one_per_name(devices: &[(String, String)]) -> Vec<usize> {
+    // Lower is better: ALSA's own choice for the card, then plughw: (any
+    // rate or format, converted), then the rest, raw hw: last.
+    let rank = |id: &str| match id.split(':').next().unwrap_or("") {
+        "sysdefault" => 0,
+        "plughw" => 1,
+        "hdmi" | "front" => 2,
+        "dmix" | "dsnoop" => 3,
+        "hw" => 5,
+        _ => 4,
+    };
+    let mut keep: Vec<usize> = Vec::new();
+    for (i, (id, name)) in devices.iter().enumerate() {
+        match keep.iter().position(|&k| devices[k].1 == *name) {
+            None => keep.push(i),
+            Some(p) if rank(id) < rank(&devices[keep[p]].0) => keep[p] = i,
+            Some(_) => {}
+        }
+    }
+    keep
 }
 
 /// The device the pickers list as `name`.
@@ -1017,6 +1056,41 @@ fn downmix_to_mono(interleaved: &[f32], channels: u16, out: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This PC's real list (2026-12-10): one entry per name, each the
+    /// copy most likely to open, where the first of that name was.
+    #[test]
+    fn one_device_per_name() {
+        let list: Vec<(String, String)> = [
+            ("hpsdr_out_virtual_5fsink_5f1", "Virtual Audio 1"),
+            ("default", "Playback/recording through the PulseAudio sound server"),
+            ("hw:CARD=Generic,DEV=3", "HD-Audio Generic, LG FHD"),
+            ("plughw:CARD=Generic,DEV=3", "HD-Audio Generic, LG FHD"),
+            ("hdmi:CARD=Generic,DEV=0", "HD-Audio Generic, LG FHD"),
+            ("dmix:CARD=Generic,DEV=3", "HD-Audio Generic, LG FHD"),
+            ("hw:CARD=Generic_1,DEV=0", "HD-Audio Generic, SN6140 Analog"),
+            ("plughw:CARD=Generic_1,DEV=0", "HD-Audio Generic, SN6140 Analog"),
+            ("sysdefault:CARD=Generic_1", "HD-Audio Generic, SN6140 Analog"),
+            ("surround51:CARD=Generic_1,DEV=0", "HD-Audio Generic, SN6140 Analog"),
+            ("usbstream:CARD=Generic", "HD-Audio Generic"),
+            ("hw:CARD=0,DEV=3", "HD-Audio Generic, LG FHD"),
+            ("plughw:CARD=1,DEV=0", "HD-Audio Generic, SN6140 Analog"),
+        ]
+        .iter()
+        .map(|(id, name)| (id.to_string(), name.to_string()))
+        .collect();
+        let kept: Vec<&str> = one_per_name(&list).into_iter().map(|i| list[i].0.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "hpsdr_out_virtual_5fsink_5f1",
+                "default",
+                "plughw:CARD=Generic,DEV=3",
+                "sysdefault:CARD=Generic_1",
+                "usbstream:CARD=Generic",
+            ]
+        );
+    }
 
     /// The sidetone starts and ends at silence with no step anywhere,
     /// including across callback boundaries and at key-up mid-cycle.
