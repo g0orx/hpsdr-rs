@@ -3462,6 +3462,9 @@ struct ExtraReceiver {
     /// A seed value that's set once and never changes again is what
     /// keeps `patch()` from ever seeing a diff after that first frame.
     initial_window_geometry: Option<WindowGeometry>,
+    /// Set by its Show RX button: bring this window to the front on the
+    /// next frame (see where the extra receivers' windows are shown).
+    bring_to_front: bool,
 }
 
 /// Settings -> MIDI's "learn mode" scratch state: while `listening`, the
@@ -10780,6 +10783,26 @@ impl eframe::App for HpsdrApp {
                     let viewport_id = egui::ViewportId::from_hash_of(("extra_receiver", ddc_index));
                     let title = format!("{} - RX {}", base_title, ddc_index + 1);
                     let rx_for_closure = Arc::clone(&rx);
+                    // Show RX (see station_buttons): bring this window to
+                    // the front. Wayland won't let a program raise its own
+                    // window, but a window just opened goes on top, so
+                    // it's closed for a frame and opened again at the size
+                    // it was. Elsewhere it's simply raised.
+                    let bring_to_front = std::mem::take(&mut rx.lock().unwrap().bring_to_front);
+                    if bring_to_front {
+                        if running_on_wayland() {
+                            let mut r = rx.lock().unwrap();
+                            r.initial_window_geometry = r.window_geometry;
+                            if let Some(g) = r.initial_window_geometry.as_mut() {
+                                (g.x, g.y) = (None, None);
+                            }
+                            drop(r);
+                            ui.ctx().request_repaint();
+                            continue;
+                        }
+                        ui.ctx().send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Minimized(false));
+                        ui.ctx().send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Focus);
+                    }
                     // Position/size seed from this radio's saved config --
                     // see ExtraReceiver::initial_window_geometry's doc
                     // comment for why this MUST be a value that stays
@@ -17234,6 +17257,29 @@ fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_click
     } else {
         ui.weak(format!("All {max} receivers active"));
     }
+    // One button per extra receiver window, to bring it to the front. REAL
+    // REQUEST (2026-12-11): on a small screen, and with the main window
+    // full screen, a receiver's window was easily lost behind it.
+    let open: Vec<_> = connected
+        .extra_receivers
+        .iter()
+        .filter(|rx| rx.lock().unwrap().open)
+        .map(|rx| (Arc::clone(rx), rx.lock().unwrap().ddc_index + 1))
+        .collect();
+    if !open.is_empty() {
+        ui.horizontal(|ui| {
+            for (rx, number) in open {
+                if ui
+                    .button(format!("RX {number}"))
+                    .on_hover_text(format!("Bring receiver {number}'s window to the front"))
+                    .clicked()
+                {
+                    rx.lock().unwrap().bring_to_front = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+    }
     // Moved here from under the spectrum (2026-11-11, real request), and
     // beside Power (2026-12-09, real request). Compact: Power is beside
     // Duplex instead, always on screen.
@@ -20774,6 +20820,7 @@ fn spawn_extra_receiver(
         // Set once, here, and never touched again -- see its own doc
         // comment for why.
         initial_window_geometry: saved.and_then(|s| s.window_geometry),
+        bring_to_front: false,
     })))
 }
 
