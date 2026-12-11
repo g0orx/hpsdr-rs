@@ -115,6 +115,9 @@ winit = { version = "0.30", default-features = false, features = ["wayland-csd-a
 # over D-Bus) for Theme: Follow system -- winit doesn't report it on Linux,
 # on Wayland or X11. Windows and macOS use egui's own detection.
 dark-light = "3"
+# dup2, for main.rs's redirect_menu_launch_to_log_file. Already in the
+# build through other crates.
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # SetStdHandle, used by main.rs's redirect_stdio_to_log_file() to send

@@ -1634,6 +1634,7 @@ dependencies = [
  "egui",
  "hpsdr-controller",
  "hpsdr-proto",
+ "libc",
  "log",
  "midir",
  "network-interface",

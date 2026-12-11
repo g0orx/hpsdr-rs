@@ -21446,6 +21446,57 @@ fn redirect_stdio_to_log_file() {
     }
 }
 
+/// Linux: when started from the desktop's menu rather than a terminal,
+/// sends stdout and stderr to hpsdr-rs.log in the settings folder, the
+/// previous run's kept as hpsdr-rs.prev.log -- as on Windows. REAL
+/// REQUEST (2026-12-11): from the menu the messages went wherever the
+/// desktop put them (GNOME: the systemd journal), different on each
+/// desktop and on a Raspberry Pi unknown, so there was no simple answer
+/// to "send me your log".
+///
+/// Only when stderr is a socket (the journal) or a character device that
+/// isn't a terminal (/dev/null). A terminal, a pipe (`hpsdr-rs | tee`)
+/// or a file someone redirected to (`2> out.txt`) is left alone, so
+/// output still goes where it was sent. A desktop writing to
+/// ~/.xsession-errors gives a file too, so that one is left alone.
+#[cfg(target_os = "linux")]
+fn redirect_menu_launch_to_log_file() {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileTypeExt;
+
+    let stderr = std::io::stderr();
+    if stderr.is_terminal() {
+        return;
+    }
+    // fstat of stderr, through a duplicate so dropping it doesn't close
+    // stderr. Closed or unreadable counts as nowhere useful.
+    let to_log = match std::os::fd::AsFd::as_fd(&stderr).try_clone_to_owned() {
+        Ok(fd) => match std::fs::File::from(fd).metadata() {
+            Ok(m) => m.file_type().is_socket() || m.file_type().is_char_device(),
+            Err(_) => true,
+        },
+        Err(_) => true,
+    };
+    if !to_log {
+        return;
+    }
+    let Some(path) = debug_log::log_path("hpsdr-rs.log") else {
+        return;
+    };
+    if let Some(prev) = debug_log::log_path("hpsdr-rs.prev.log") {
+        let _ = std::fs::rename(&path, prev);
+    }
+    let Ok(file) = std::fs::File::create(&path) else {
+        return;
+    };
+    // Both descriptors now refer to the file; `file` itself can close.
+    unsafe {
+        libc::dup2(file.as_raw_fd(), libc::STDOUT_FILENO);
+        libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);
+    }
+}
+
 /// Whether winit is using native Wayland (main() clears WAYLAND_DISPLAY
 /// before winit starts when X11 is forced, so this reflects the backend
 /// actually chosen).
@@ -21584,7 +21635,8 @@ Environment variables:
                             one library, e.g. HPSDR_LOG=eframe=trace.
   HPSDR_TXEND_TRACE=1       Timings for the end of each transmission.
 
-On Windows, messages go to %APPDATA%\\hpsdr-rs\\hpsdr-rs.log.
+Started from the menu, messages go to a log file: on Linux
+~/.config/hpsdr-rs/hpsdr-rs.log, on Windows %APPDATA%\\hpsdr-rs\\hpsdr-rs.log.
 Manual: https://github.com/g0orx/hpsdr-rs/blob/master/docs/manual/README.md
 ",
         env!("CARGO_PKG_VERSION")
@@ -21650,6 +21702,8 @@ fn main() -> eframe::Result<()> {
     // builds, println!/eprintln! output would otherwise go nowhere.
     #[cfg(all(windows, not(debug_assertions)))]
     redirect_stdio_to_log_file();
+    #[cfg(target_os = "linux")]
+    redirect_menu_launch_to_log_file();
     // Sets an environment variable, so before anything starts a thread.
     sound_server::init();
     // After the redirect, so on Windows its output lands in the log too.
