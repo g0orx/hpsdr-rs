@@ -27,6 +27,28 @@ PureSignal and reconnect to get those two receivers back.
 
 ![An extra receiver's own window](images/11-extra-receiver-window.png)
 
+## Finding a receiver window
+
+On a small screen, or with the main window full screen, a receiver's
+window can end up hidden behind the main window, or the main window
+behind a receiver's. While any extra receiver is open, every receiver
+window has a row of buttons, **RX 1** (the main window), **RX 2**,
+**RX 3** and so on: in the main window next to **Add Receiver** (in the
+compact layout, under **Menu**), and in each extra receiver's window
+next to its **Settings...**. The window's own is highlighted. Press
+another to bring that window to the front.
+
+On Linux with Wayland (the Raspberry Pi's desktop, and most current Linux
+desktops), a program isn't allowed to raise its own windows, so:
+
+- **RX 2**, **RX 3**, ... close that receiver's window and open it again,
+  at the same size and with its settings unchanged; it may flicker as it
+  does.
+- **RX 1** minimizes every extra receiver's window, uncovering the main
+  window. Bring each one back with its own button.
+
+On Windows, macOS and X11 the window is simply raised.
+
 ## Using an extra receiver window
 
 It behaves like a scaled-down version of the main window: VFO-A/VFO-B
