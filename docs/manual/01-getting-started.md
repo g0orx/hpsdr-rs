@@ -54,6 +54,32 @@ driver its windows can flicker and fill with blocks. To try Vulkan
 anyway, start it with `WGPU_BACKEND=vulkan hpsdr-rs`. The first line it
 prints says what it's drawing with.
 
+### Command-line options
+
+`hpsdr-rs --help` lists these (on Windows, in the Command Prompt or
+PowerShell it was typed into, or a message box). An option it doesn't
+know is reported and ignored.
+
+| Option | |
+|---|---|
+| `--fullscreen` | Fill the screen, with no title bar (see the end of [Compact layout](02-main-window.md#compact-layout-small-screens)). **F11** switches full screen on and off. |
+| `-h`, `--help` | List the options and environment variables. |
+| `-V`, `--version` | Show the version and the build it came from. |
+
+And these environment variables, set before the command, e.g.
+`HPSDR_FORCE_X11=1 hpsdr-rs` on Linux or `$env:HPSDR_LOG="debug"` in
+PowerShell before `hpsdr-rs`:
+
+| Variable | |
+|---|---|
+| `HPSDR_FORCE_X11=1` | Linux: use X11 (through XWayland) instead of native Wayland, e.g. so [window positions](16-settings-spectrum.md#window-sizes) are restored. |
+| `WGPU_BACKEND` | The graphics API: `vulkan`, `gl`, `dx12` or `metal`. |
+| `HPSDR_PRESENT_MODE` | How frames reach the screen: `novsync` (the default on Linux), `vsync` (elsewhere), `fifo`, `mailbox` or `immediate`. |
+| `HPSDR_LOG` | Messages from the libraries hpsdr-rs uses, at `error`, `warn`, `info`, `debug` or `trace`, or for one library, e.g. `HPSDR_LOG=eframe=trace`. |
+| `HPSDR_TXEND_TRACE=1` | Timings for the end of each transmission, for finding a problem there. |
+
+These are mostly for tracking down a problem; normally none are needed.
+
 ## Discovering your radio
 
 On launch, the **Discover HPSDR Radios** list opens automatically and
