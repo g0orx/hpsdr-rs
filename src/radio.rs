@@ -9437,6 +9437,13 @@ fn p2_receiver_loop(
                     if n >= 5 {
                         tx_fifo_overrun.store(buf[4] & 0x40 != 0, Ordering::Relaxed);
                         tx_fifo_underrun.store(buf[4] & 0x20 != 0, Ordering::Relaxed);
+                        P2_STATUS_PACKETS.fetch_add(1, Ordering::Relaxed);
+                        if buf[4] & 0x20 != 0 {
+                            P2_TX_FIFO_UNDERRUNS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if buf[4] & 0x40 != 0 {
+                            P2_TX_FIFO_OVERRUNS.fetch_add(1, Ordering::Relaxed);
+                        }
                         // Radio's own real-time keyed/PTT status -- see
                         // RadioSession::cw_ptt_active's doc comment. Byte
                         // 4 bit 0x01 ("local_ptt" in piHPSDR), NOT the
@@ -9779,6 +9786,12 @@ fn p2_tx_iq_loop(
     let mut starve_window_start = Instant::now();
     let mut starved_packets_this_window: u32 = 0;
     let mut packets_this_window: u32 = 0;
+    // For the "tx timing" line: packets whose send was more than one
+    // packet late, how many of those were past TX_PACING_MAX_LAG (so the
+    // schedule started again), and the worst lag.
+    let mut late_this_window: u32 = 0;
+    let mut restarts_this_window: u32 = 0;
+    let mut worst_lag = Duration::ZERO;
 
     // Absolute-deadline pacing, not `thread::sleep(interval)` after
     // every send (an earlier version of this loop did that). The
@@ -9827,6 +9840,16 @@ fn p2_tx_iq_loop(
             // more direct).
             next_send = Instant::now();
             warmed_up = false;
+            // Each over's timing lines start with it.
+            starve_window_start = Instant::now();
+            starved_packets_this_window = 0;
+            packets_this_window = 0;
+            late_this_window = 0;
+            restarts_this_window = 0;
+            worst_lag = Duration::ZERO;
+            P2_STATUS_PACKETS.store(0, Ordering::Relaxed);
+            P2_TX_FIFO_UNDERRUNS.store(0, Ordering::Relaxed);
+            P2_TX_FIFO_OVERRUNS.store(0, Ordering::Relaxed);
             continue;
         }
 
@@ -9871,13 +9894,36 @@ fn p2_tx_iq_loop(
                      packets in the last second -- silence spliced into the TX IQ stream during those"
                 );
             }
+            // See P2_STATUS_PACKETS.
+            let status = P2_STATUS_PACKETS.swap(0, Ordering::Relaxed);
+            let under = P2_TX_FIFO_UNDERRUNS.swap(0, Ordering::Relaxed);
+            let over = P2_TX_FIFO_OVERRUNS.swap(0, Ordering::Relaxed);
+            eprintln!(
+                "tx timing: {packets_this_window} IQ packets in {:.3} s ({} queued), {late_this_window} sent late \
+                 (worst {:.1} ms, {restarts_this_window} past {} ms); radio: TX FIFO underrun in {under}, \
+                 overrun in {over} of {status} status packets",
+                starve_window_start.elapsed().as_secs_f64(),
+                tx_iq.lock().unwrap().len() / 2,
+                worst_lag.as_secs_f64() * 1000.0,
+                TX_PACING_MAX_LAG.as_millis(),
+            );
             starve_window_start = Instant::now();
             starved_packets_this_window = 0;
             packets_this_window = 0;
+            late_this_window = 0;
+            restarts_this_window = 0;
+            worst_lag = Duration::ZERO;
         }
         seq = seq.wrapping_add(1);
 
-        pace_tx(&mut next_send, interval);
+        let lag = pace_tx(&mut next_send, interval);
+        if lag > interval {
+            late_this_window += 1;
+        }
+        if lag > TX_PACING_MAX_LAG {
+            restarts_this_window += 1;
+        }
+        worst_lag = worst_lag.max(lag);
     }
 }
 
@@ -9901,15 +9947,34 @@ pub(crate) const TX_PACING_MAX_LAG: Duration = Duration::from_millis(50);
 /// Thetis send TX IQ as it's made, not on a timer. A longer stall (the
 /// machine suspended, a debugger) still starts again from now, rather
 /// than bursting a long backlog.
-pub(crate) fn pace_tx(next: &mut Instant, interval: Duration) {
+///
+/// Returns how late the block was (zero if it slept), for
+/// p2_tx_iq_loop's timing lines.
+pub(crate) fn pace_tx(next: &mut Instant, interval: Duration) -> Duration {
     *next += interval;
     let now = Instant::now();
     if *next > now {
         thread::sleep(*next - now);
-    } else if now - *next > TX_PACING_MAX_LAG {
-        *next = now;
+        Duration::ZERO
+    } else {
+        let lag = now - *next;
+        if lag > TX_PACING_MAX_LAG {
+            *next = now;
+        }
+        lag
     }
 }
+
+/// The radio's Protocol 2 status packets while transmitting, and how
+/// many reported its TX FIFO running dry (underrun) or overflowing
+/// (overrun) -- counted by the status reader, logged and cleared once a
+/// second by p2_tx_iq_loop. REAL REPORT (2026-12-11, 8000DLE driven from
+/// an RPi 5): Tune received on an HL2 dropped out ~20 times a second
+/// with a phase jump each time, the receiving side clean; the main
+/// window only flashes these flags, so a log had no record of them.
+static P2_STATUS_PACKETS: AtomicU32 = AtomicU32::new(0);
+static P2_TX_FIFO_UNDERRUNS: AtomicU32 = AtomicU32::new(0);
+static P2_TX_FIFO_OVERRUNS: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(test)]
 mod tests {
