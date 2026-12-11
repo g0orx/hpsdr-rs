@@ -21560,7 +21560,91 @@ fn init_env_logger() {
     }
 }
 
+/// What `hpsdr-rs --help` prints.
+fn help_text() -> String {
+    format!(
+        "hpsdr-rs {} -- a client for openHPSDR radios
+
+Usage: hpsdr-rs [OPTIONS]
+
+Options:
+  --fullscreen    Fill the screen, with no title bar. F11 switches full
+                  screen on and off.
+  -h, --help      Show this help.
+  -V, --version   Show the version.
+
+Environment variables:
+  HPSDR_FORCE_X11=1         Linux: use X11 (through XWayland) instead of
+                            native Wayland, e.g. to restore window positions.
+  WGPU_BACKEND=gl           Graphics API: vulkan, gl, dx12 or metal.
+  HPSDR_PRESENT_MODE=vsync  How frames reach the screen: novsync, vsync,
+                            fifo, mailbox or immediate.
+  HPSDR_LOG=debug           Messages from the libraries hpsdr-rs uses, at a
+                            level (error, warn, info, debug, trace), or for
+                            one library, e.g. HPSDR_LOG=eframe=trace.
+  HPSDR_TXEND_TRACE=1       Timings for the end of each transmission.
+
+On Windows, messages go to %APPDATA%\\hpsdr-rs\\hpsdr-rs.log.
+Manual: https://github.com/g0orx/hpsdr-rs/blob/master/docs/manual/README.md
+",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// The command line: `--fullscreen`, and `--help`/`--version`, which print
+/// and exit. Anything else is reported and ignored, so a typo doesn't stop
+/// the program starting. REAL REQUEST (2026-12-11): there was no list of
+/// the options.
+fn parse_command_line(args: impl Iterator<Item = String>) -> Result<bool, String> {
+    let mut fullscreen = false;
+    for arg in args {
+        match arg.as_str() {
+            "--fullscreen" => fullscreen = true,
+            "-h" | "--help" => return Err(help_text()),
+            "-V" | "--version" => return Err(format!("hpsdr-rs {} ({})\n", env!("CARGO_PKG_VERSION"), env!("HPSDR_GIT_COMMIT"))),
+            // macOS adds this when started from the Finder on older versions.
+            _ if arg.starts_with("-psn_") => {}
+            _ => eprintln!("hpsdr-rs: unknown option {arg:?}, ignored (hpsdr-rs --help lists the options)"),
+        }
+    }
+    Ok(fullscreen)
+}
+
+/// Prints `text` where the person who typed the command will see it. A
+/// Windows release build has no console of its own (see the crate's
+/// windows_subsystem): it writes to the Command Prompt or PowerShell it
+/// was started from, or shows a message box if there isn't one.
+fn print_for_user(text: &str) {
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        use std::io::Write;
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0 {
+            if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+                let _ = console.write_all(format!("\n{}", text.replace('\n', "\r\n")).as_bytes());
+                return;
+            }
+        }
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("hpsdr-rs").as_ptr(), MB_OK) };
+        return;
+    }
+    #[allow(unreachable_code)]
+    {
+        print!("{text}");
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    // Before anything else: --help and --version print and exit.
+    let fullscreen = match parse_command_line(std::env::args().skip(1)) {
+        Ok(fullscreen) => fullscreen,
+        Err(text) => {
+            print_for_user(&text);
+            return Ok(());
+        }
+    };
     // See the crate-level `windows_subsystem` attribute above for why
     // this matters: with no console auto-allocated on Windows release
     // builds, println!/eprintln! output would otherwise go nowhere.
@@ -21637,7 +21721,6 @@ fn main() -> eframe::Result<()> {
     // now keyed per-radio (see Config::window_geometry's doc comment),
     // so there's nothing to seed until a specific radio is chosen; see
     // the DiscoveryAction::Start handler in ui() for where that happens.
-    let fullscreen = std::env::args().skip(1).any(|a| a == "--fullscreen");
     FULLSCREEN.store(fullscreen, Ordering::Relaxed);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -22311,5 +22394,25 @@ mod window_fit_tests {
         assert!(fits_screen(egui::vec2(1900.0, 990.0), None));
         assert_eq!(shrink_to_screen(egui::vec2(1900.0, 600.0), screen), egui::vec2(1264.0, 600.0));
         assert_eq!(shrink_to_screen(egui::vec2(700.0, 400.0), screen), egui::vec2(700.0, 400.0));
+    }
+}
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::*;
+
+    #[test]
+    fn options() {
+        let args = |a: &[&str]| parse_command_line(a.iter().map(|s| s.to_string()));
+        assert_eq!(args(&[]), Ok(false));
+        assert_eq!(args(&["--fullscreen"]), Ok(true));
+        // Reported and ignored.
+        assert_eq!(args(&["--fulscreen", "-psn_0_12345"]), Ok(false));
+        assert!(args(&["--fullscreen", "--help"]).unwrap_err().contains("--fullscreen"));
+        assert!(args(&["-V"]).unwrap_err().starts_with(&format!("hpsdr-rs {}", env!("CARGO_PKG_VERSION"))));
+        // Every environment variable read outside the tests is listed.
+        for var in ["HPSDR_FORCE_X11", "WGPU_BACKEND", "HPSDR_PRESENT_MODE", "HPSDR_LOG", "HPSDR_TXEND_TRACE"] {
+            assert!(help_text().contains(var), "{var}");
+        }
     }
 }
