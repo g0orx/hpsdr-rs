@@ -334,7 +334,8 @@ moment, e.g. **AF Gain -12 dB**. RIT and XIT show their offset the same way.
 
 To fill the screen with no title bar, start hpsdr-rs with `--fullscreen`,
 e.g. `hpsdr-rs --fullscreen` (with the AppImage,
-`./hpsdr-rs-*.AppImage --fullscreen`). The window size saved for each radio
+`./hpsdr-rs-*.AppImage --fullscreen`; the other options are in
+[Getting Started](01-getting-started.md#command-line-options)). The window size saved for each radio
 isn't applied then. Settings opens in its own window over it, no bigger
 than the screen, its tabs scrolling when they don't fit. With no title
 bar to close the window, there's a **Quit** button under **Power** and
