@@ -10774,6 +10774,32 @@ impl eframe::App for HpsdrApp {
                     .session
                     .active_receiver_count
                     .store(active_count as u32, Ordering::Relaxed);
+                // The RX buttons (see rx_window_buttons): which windows are
+                // open, and the one a button asked for. RX 1, the main
+                // window, can't be raised on Wayland, so there the extra
+                // receivers' windows are minimized to uncover it; each
+                // comes back with its own button.
+                let bring_main_forward = {
+                    let mut windows = RX_WINDOWS.lock().unwrap();
+                    windows.open =
+                        connected.extra_receivers.iter().map(|rx| rx.lock().unwrap().ddc_index + 1).collect();
+                    match windows.raise.take() {
+                        Some(1) => true,
+                        Some(number) => {
+                            if let Some(rx) =
+                                connected.extra_receivers.iter().find(|rx| rx.lock().unwrap().ddc_index + 1 == number)
+                            {
+                                rx.lock().unwrap().bring_to_front = true;
+                            }
+                            false
+                        }
+                        None => false,
+                    }
+                };
+                if bring_main_forward && !running_on_wayland() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 for rx in connected.extra_receivers.clone() {
                     let ddc_index = {
                         let mut r = rx.lock().unwrap();
@@ -10788,6 +10814,9 @@ impl eframe::App for HpsdrApp {
                     // window, but a window just opened goes on top, so
                     // it's closed for a frame and opened again at the size
                     // it was. Elsewhere it's simply raised.
+                    if bring_main_forward && running_on_wayland() {
+                        ui.ctx().send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Minimized(true));
+                    }
                     let bring_to_front = std::mem::take(&mut rx.lock().unwrap().bring_to_front);
                     if bring_to_front {
                         if running_on_wayland() {
@@ -17257,29 +17286,7 @@ fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_click
     } else {
         ui.weak(format!("All {max} receivers active"));
     }
-    // One button per extra receiver window, to bring it to the front. REAL
-    // REQUEST (2026-12-11): on a small screen, and with the main window
-    // full screen, a receiver's window was easily lost behind it.
-    let open: Vec<_> = connected
-        .extra_receivers
-        .iter()
-        .filter(|rx| rx.lock().unwrap().open)
-        .map(|rx| (Arc::clone(rx), rx.lock().unwrap().ddc_index + 1))
-        .collect();
-    if !open.is_empty() {
-        ui.horizontal(|ui| {
-            for (rx, number) in open {
-                if ui
-                    .button(format!("RX {number}"))
-                    .on_hover_text(format!("Bring receiver {number}'s window to the front"))
-                    .clicked()
-                {
-                    rx.lock().unwrap().bring_to_front = true;
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
-    }
+    rx_window_buttons(ui, 1);
     // Moved here from under the spectrum (2026-11-11, real request), and
     // beside Power (2026-12-09, real request). Compact: Power is beside
     // Duplex instead, always on screen.
@@ -17302,6 +17309,43 @@ fn station_buttons(ui: &mut egui::Ui, connected: &mut ConnectedState, stop_click
     {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
+}
+
+/// The receiver windows open (1 is the main window's), and the one an RX
+/// button asked to bring to the front. Written by the main window's frame,
+/// which acts on `raise` (see where the extra receivers' windows are
+/// shown); read by the buttons in every window.
+struct RxWindows {
+    open: Vec<usize>,
+    raise: Option<usize>,
+}
+
+static RX_WINDOWS: Mutex<RxWindows> = Mutex::new(RxWindows { open: Vec::new(), raise: None });
+
+/// RX 1, RX 2, ...: one button per receiver window, when there's more than
+/// one, to bring that window to the front; `own` (this window's) is shown
+/// selected. REAL REQUESTS (2026-12-11): on a small screen, and with the
+/// main window full screen, a receiver's window was easily lost behind it;
+/// and the same buttons in each receiver's window, the main one included.
+fn rx_window_buttons(ui: &mut egui::Ui, own: usize) {
+    let extra = RX_WINDOWS.lock().unwrap().open.clone();
+    if extra.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        for number in std::iter::once(1).chain(extra) {
+            let button = egui::Button::selectable(number == own, format!("RX {number}"));
+            let hover = if number == 1 {
+                "Bring the main window (receiver 1) to the front".to_string()
+            } else {
+                format!("Bring receiver {number}'s window to the front")
+            };
+            if ui.add(button).on_hover_text(hover).clicked() && number != own {
+                RX_WINDOWS.lock().unwrap().raise = Some(number);
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
+        }
+    });
 }
 
 fn controls_strip(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool {
@@ -19339,6 +19383,8 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
         if ui.button("Settings...").clicked() {
             rx.show_settings_window = !rx.show_settings_window;
         }
+        ui.add_space(12.0);
+        rx_window_buttons(ui, rx.ddc_index + 1);
     });
 
     // The control rows, bands to noise/AGC, can be folded to one line --

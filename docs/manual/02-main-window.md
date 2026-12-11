@@ -312,8 +312,8 @@ open one at a time from a toolbar of large buttons under the spectrum:
 - **DSP** -- NB, NR, SNB, ANF, APF (in CW), TNF and BIN, then on a
   second line AGC, AGC Gain with its Auto button, and RX Attenuation.
 - **TX** -- the transmit row: Tune, Two Tone, CW messages, RIT and XIT.
-- **Menu** -- **Settings...**, **Add Receiver**, **RX 2** etc. (to bring
-  an extra receiver's window to the front) and **Stop**, CW Decode, PSK
+- **Menu** -- **Settings...**, **Add Receiver**, **RX 1**, **RX 2** etc. (to
+  bring a receiver's window to the front) and **Stop**, CW Decode, PSK
   Beacon and DATV when they apply, and the rigctl/TCI/CAT/Web status and
   **Record**.
 - **MOX**, on the right.
@@ -767,9 +767,10 @@ Below the meter:
   [Extra Receivers](03-extra-receivers.md)) -- hidden once you've reached
   the radio's maximum receiver count, replaced with **All N receivers
   active**.
-- **RX 2**, **RX 3**, ... -- one for each extra receiver window that's
-  open: brings that window to the front, for when it's hidden behind the
-  main window (see [Extra Receivers](03-extra-receivers.md#finding-a-receiver-window)).
+- **RX 1**, **RX 2**, ... -- while any extra receiver is open, one for
+  each receiver window, RX 1 being this one: brings that window to the
+  front, for when it's hidden behind the main window (see
+  [Extra Receivers](03-extra-receivers.md#finding-a-receiver-window)).
 
 ![S-meter](images/02-s-meter.png)
 
