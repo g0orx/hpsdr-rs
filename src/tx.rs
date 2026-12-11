@@ -2381,13 +2381,7 @@ fn run(
                     out.push_back(0.0);
                 }
             }
-            next_chunk += chunk_interval;
-            let now = Instant::now();
-            if next_chunk > now {
-                thread::sleep(next_chunk - now);
-            } else {
-                next_chunk = now;
-            }
+            crate::radio::pace_tx(&mut next_chunk, chunk_interval);
             continue;
         }
         let cw_live_now = !cw_text_gen.is_active() && cw_live_gen.is_active(&cw_keyer.live);
@@ -2450,13 +2444,7 @@ fn run(
                 }
             }
 
-            next_chunk += chunk_interval;
-            let now = Instant::now();
-            if next_chunk > now {
-                thread::sleep(next_chunk - now);
-            } else {
-                next_chunk = now;
-            }
+            crate::radio::pace_tx(&mut next_chunk, chunk_interval);
             continue;
         }
         if puresignal_enabled.load(Ordering::Relaxed) {
@@ -2734,16 +2722,7 @@ fn run(
         let alc_av = processor.meter(wdsp::txaMeterType_TXA_ALC_AV);
         *display.lock().unwrap() = TxDisplay { mic_pk, alc_av };
 
-        next_chunk += chunk_interval;
-        let now = Instant::now();
-        if next_chunk > now {
-            thread::sleep(next_chunk - now);
-        } else {
-            // Fell behind real time -- resync to now rather than
-            // bursting several chunks back-to-back to "catch up", same
-            // reasoning as p2_tx_iq_loop's own fallback.
-            next_chunk = now;
-        }
+        crate::radio::pace_tx(&mut next_chunk, chunk_interval);
     }
 }
 

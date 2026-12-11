@@ -9877,23 +9877,73 @@ fn p2_tx_iq_loop(
         }
         seq = seq.wrapping_add(1);
 
-        next_send += interval;
-        let now = Instant::now();
-        if next_send > now {
-            thread::sleep(next_send - now);
-        } else {
-            // Fell behind real time (e.g. a genuine scheduling
-            // hiccup) -- resync to now rather than trying to "catch
-            // up" by bursting several packets back-to-back, which
-            // would be worse than the drift it's correcting for.
-            next_send = now;
-        }
+        pace_tx(&mut next_send, interval);
+    }
+}
+
+/// How far behind a TX pacing loop may fall and still catch up; further
+/// behind, it starts again from now.
+pub(crate) const TX_PACING_MAX_LAG: Duration = Duration::from_millis(50);
+
+/// The pacing step of the transmit IQ loops (p2_tx_iq_loop, and tx.rs's
+/// TXA producer): sleep until the next block is due, or, already late,
+/// carry straight on, so a late wake-up is made up by the next few
+/// blocks going sooner.
+///
+/// REAL REPORT (2026-12-11, ThetisLink tester, Pi 5, Protocol 2): TX
+/// audio stuttered, judged by ear. These loops used to start their
+/// schedule again from now whenever they woke late enough to miss a
+/// block, so each late wake-up's time was lost for good: on a busy Pi
+/// they ran a little slower than the radio, which takes TX IQ at exactly
+/// its own clock's rate, and a queue ran dry now and then. Catching up
+/// lags under TX_PACING_MAX_LAG removed the stutter in the tester's
+/// build. Sending a few blocks close together is harmless -- piHPSDR and
+/// Thetis send TX IQ as it's made, not on a timer. A longer stall (the
+/// machine suspended, a debugger) still starts again from now, rather
+/// than bursting a long backlog.
+pub(crate) fn pace_tx(next: &mut Instant, interval: Duration) {
+    *next += interval;
+    let now = Instant::now();
+    if *next > now {
+        thread::sleep(*next - now);
+    } else if now - *next > TX_PACING_MAX_LAG {
+        *next = now;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pace_tx: a block due in the past is sent at once, keeping the
+    /// schedule, so a short lag is made up; a long one starts again from
+    /// now.
+    #[test]
+    fn tx_pacing_catches_up() {
+        let interval = Duration::from_micros(1250);
+        // 10 ms behind: no sleep, the schedule is kept.
+        let start = Instant::now() - Duration::from_millis(10);
+        let mut next = start;
+        let before = Instant::now();
+        pace_tx(&mut next, interval);
+        assert_eq!(next, start + interval);
+        assert!(before.elapsed() < Duration::from_millis(1));
+        // 7 more steps (8.75 ms) still leave it behind, none sleeping.
+        for _ in 0..7 {
+            pace_tx(&mut next, interval);
+        }
+        assert_eq!(next, start + interval * 8);
+        assert!(before.elapsed() < Duration::from_millis(1));
+        // Past TX_PACING_MAX_LAG: starts again from now.
+        let mut next = Instant::now() - Duration::from_millis(200);
+        pace_tx(&mut next, interval);
+        assert!(next.elapsed() < Duration::from_millis(5));
+        // On time: sleeps until due.
+        let mut next = Instant::now();
+        let before = Instant::now();
+        pace_tx(&mut next, interval);
+        assert!(before.elapsed() >= interval);
+    }
 
     /// TxDrain (see TxEnd): keyed while MOX; after it drops, keyed until
     /// tx_iq is sent once the tail is queued; not at all in CW or after
