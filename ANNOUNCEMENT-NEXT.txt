@@ -1,74 +1,21 @@
-Subject: hpsdr-rs v0.18.0 released
+Subject: hpsdr-rs vX.Y.Z released
 
-hpsdr-rs v0.18.0 is now available.
-
-Thank you to everyone who has helped test hpsdr-rs so far: trying test
-builds, reporting problems, sending logs and recordings, and checking
-the fixes on your own radios. Much of what works today, on radios I
-don't have, is down to you.
-
-Windows
-- The installer now allows hpsdr-rs through Windows Firewall, as the
-  Thetis installer does. Before, if the "allow access" question the
-  first time hpsdr-rs ran was cancelled, or the network to the radio was
-  one Windows calls Public, a Protocol 2 radio (ANAN, or a G2 running
-  p2app) was found but no signal came from it. Thanks to the user who
-  reported it and confirmed the cause. If you have this problem with an
-  older version, allow hpsdr-rs in Windows Security -> Firewall &
-  network protection -> Allow an app through firewall, for both Private
-  and Public.
-
-Receive
-- Waterfall Auto: the waterfall's levels follow the noise floor, with a
-  set contrast above it, so signals stand out on any band, from 160m to
-  QO-100. It's on for a radio new to hpsdr-rs; for one already set up,
-  click Auto in Settings -> Spectrum.
-- Separate update rates for the spectrum and the waterfall (Settings ->
-  Spectrum), 1 to 30 a second each: for example a lively trace over a
-  slow waterfall that shows more time. The spectrum now really updates
-  at the rate set; before, 10 a second was about 9.4.
-- With a transverter, the spectrum shows only its own band edges, not
-  those of the HF band its IF is in as well.
-
-Transmit
-- Tune Power is now in watts, as in Thetis: Tune and Two Tone transmit
-  at that power whatever TX Power is set to. It starts at a tenth of the
-  radio's maximum (10 W on a 100 W radio), so check it before you next
-  tune.
-- CW with a key, paddle or keyer in the radio's own CW jack: the first
-  dot or dash is no longer clipped on a Protocol 2 radio (ANAN, or a
-  G2). Thanks to the user who reported it and tested the fix.
-- Radio Mic Boost (Settings -> TX): 20 dB more gain on the radio's own
-  mic input, for a mic with a low output. Off to start with; turn Mic
-  gain down before switching it on. Not for the Hermes Lite 2.
+hpsdr-rs vX.Y.Z is now available.
 
 General
-- If a radio is started but nothing arrives from it, "No data from the
-  radio" shows below the S-meter, with what to check.
-- The Light theme is easier to read: black text, in a heavier font.
-- Stop is now beside Power, and Settings... is larger.
-- The VFOs' last 3 digits (the Hz) are smaller, so the MHz and kHz
-  stand out.
-- On a narrow screen, Settings..., Add Receiver, Power and Stop move
-  under the VFOs instead of under the S-meter.
-- A window left bigger than the screen it opens on (another screen or
-  resolution) now opens maximized, not hanging off the edges.
-- Scroll bars in Settings and other windows now show whenever there's
-  more to scroll to, and are wide enough for a finger. Before, they
-  never showed on a touch screen.
-- Linux: Settings -> Audio now lists PipeWire's and PulseAudio's own
-  devices, including virtual ones you've made, under the names
-  pavucontrol shows.
+- RX 1, RX 2, ... buttons in every receiver window (RX 1 is the main
+  window) bring that window to the front, for when one is lost behind
+  another, on a small screen or with the main window full screen.
+- Settings: the Spectrum tab is now Display, as it has the UI scale,
+  theme and layout too, and the tabs are in alphabetical order.
 
-Manual
-- A new Quick Start chapter: hpsdr-rs runs on one computer, either your
-  own with any radio (including a G2 running p2app), or the G2's own
-  Raspberry Pi in place of p2app -- not both. With diagrams, and what to
-  check when a radio is found but no signal arrives.
-- Screenshots for the ANAN G2 chapter.
+Audio
+- Each audio device is listed once in Settings -> Audio. On Linux a
+  sound card could be listed a dozen times, and picking it could fall
+  back to the system default. Thanks to the user who reported it.
 
 Download (Linux, Raspberry Pi, Windows and macOS):
-  https://github.com/g0orx/hpsdr-rs/releases/tag/v0.18.0
+  https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
 Full release notes are on the same page.
 
 Home page: https://g0orx.github.io/hpsdr-rs/
