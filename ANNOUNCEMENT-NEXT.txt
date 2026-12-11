@@ -11,6 +11,9 @@ General
 - hpsdr-rs --help lists the command-line options and environment
   variables, and --version shows the version. An unknown option is now
   reported instead of silently ignored.
+- Linux: started from the menu, hpsdr-rs now writes a log file,
+  ~/.config/hpsdr-rs/hpsdr-rs.log (the previous run's kept as
+  hpsdr-rs.prev.log), as on Windows.
 
 Audio
 - Each audio device is listed once in Settings -> Audio. On Linux a
