@@ -1162,7 +1162,7 @@ fn mode_to_ts2000(mode: Mode, freq_hz: u64) -> u8 {
         Mode::Cwu | Mode::Cwl => if mode == plain_cw { 3 } else { 7 },
         Mode::Lsb => 1,
         Mode::Usb => 2,
-        Mode::Fmn => 4,
+        Mode::Fmn | Mode::Wfm => 4,
         Mode::Am | Mode::Sam | Mode::Dsb | Mode::Drm => 5,
         Mode::Digl => 6,
         Mode::Digu => 9,
@@ -1218,6 +1218,7 @@ mod tests {
             meter_db: -73.0, // S9, matches piHPSDR's SM formula's reference point
             revision: 0,
             waterfall_revision: 0,
+            ..SpectrumDisplay::default()
         }));
         let mox = Arc::new(AtomicBool::new(false));
         let rit_enabled = Arc::new(AtomicBool::new(false));

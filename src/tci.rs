@@ -3004,7 +3004,7 @@ fn width_for_band(mode: Mode, low: f64, high: f64) -> Option<f64> {
         Mode::Lsb | Mode::Digl => -low,
         Mode::Usb | Mode::Digu | Mode::Spec => high,
         Mode::Cwl | Mode::Cwu => high - low,
-        Mode::Am | Mode::Sam | Mode::Dsb | Mode::Fmn | Mode::Drm => low.abs().max(high.abs()),
+        Mode::Am | Mode::Sam | Mode::Dsb | Mode::Fmn | Mode::Drm | Mode::Wfm => low.abs().max(high.abs()),
     })
     .filter(|w| *w > 0.0)
 }
@@ -3824,6 +3824,7 @@ fn mode_to_tci(mode: Mode) -> &'static str {
         Mode::Cwl => "cwl",
         Mode::Cwu => "cwu",
         Mode::Fmn => "nfm",
+        Mode::Wfm => "wfm",
         Mode::Am => "am",
         Mode::Digu => "digu",
         Mode::Digl => "digl",
@@ -3848,7 +3849,8 @@ fn tci_to_mode(s: &str, freq_hz: u64) -> Option<Mode> {
         "CWU" => Some(Mode::Cwu),
         "CW" => Some(cw),
         "CWR" => Some(cw_reverse),
-        "NFM" | "FM" | "WFM" => Some(Mode::Fmn),
+        "NFM" | "FM" => Some(Mode::Fmn),
+        "WFM" => Some(Mode::Wfm),
         "AM" => Some(Mode::Am),
         "DIGU" | "PKTUSB" => Some(Mode::Digu),
         "DIGL" | "PKTLSB" => Some(Mode::Digl),

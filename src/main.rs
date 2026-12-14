@@ -45,6 +45,7 @@ mod tx;
 mod usb_port;
 mod web_server;
 mod wdsp_sys;
+mod wfm;
 
 use audio::{AudioOutput, MicInput};
 use cat::CatServer;
@@ -929,6 +930,30 @@ fn restore_band_split(connected: &mut ConnectedState) {
     restore_band_squelch(saved, &connected.spectrum);
 }
 
+/// WFM mode's STEREO/MONO indicator, or why it's silent (the sample rate
+/// is below the 192 kHz broadcast FM needs).
+fn wfm_status_ui(ui: &mut egui::Ui, spectrum: &SpectrumHandle) {
+    let (stereo, too_low) = {
+        let d = spectrum.display.lock().unwrap();
+        (d.wfm_stereo, d.wfm_rate_too_low)
+    };
+    ui.add_space(6.0);
+    if too_low {
+        ui.colored_label(egui::Color32::from_rgb(230, 160, 40), "WFM needs 192 kHz or more")
+            .on_hover_text(
+                "Broadcast FM is about 200 kHz wide: choose a Sample Rate of 192 kHz or \
+                 higher (Settings \u{2192} RX).",
+            );
+    } else if stereo {
+        ui.colored_label(egui::Color32::from_rgb(80, 200, 120), "STEREO")
+            .on_hover_text("Receiving the station's 19 kHz stereo pilot");
+    } else {
+        ui.weak("MONO").on_hover_text("No stereo pilot (a mono station, or too weak for stereo)");
+    }
+    // The indicator follows the station without any input.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+}
+
 /// The standard CTCSS tones (EIA/TIA-603), Hz.
 const CTCSS_TONES_HZ: [f32; 50] = [
     67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4, 100.0, 103.5, 107.2, 110.9, 114.8,
@@ -1007,7 +1032,7 @@ fn track_gain_per_mode(
 /// the mode has changed by any route, the step in use is stored for the
 /// mode being left and the new mode's is restored. A mode with nothing
 /// stored keeps the current step, except FM, which starts at
-/// FM_FIRST_VFO_STEP_HZ. Returns whether it did anything.
+/// FM_FIRST_VFO_STEP_HZ, and WFM at WFM_FIRST_VFO_STEP_HZ. Returns whether it did anything.
 fn track_step_per_mode(
     mode: spectrum::Mode,
     step_hz: &mut u32,
@@ -1021,6 +1046,7 @@ fn track_step_per_mode(
     match memory.get(mode.label()) {
         Some(&step) if VFO_STEPS_HZ.contains(&step) => *step_hz = step,
         _ if mode == spectrum::Mode::Fmn => *step_hz = FM_FIRST_VFO_STEP_HZ,
+        _ if mode == spectrum::Mode::Wfm => *step_hz = WFM_FIRST_VFO_STEP_HZ,
         _ => {}
     }
     *step_mode = mode;
@@ -2440,6 +2466,9 @@ const VFO_STEPS_HZ: [u32; 18] = [
 /// A mode's VFO step the first time it's used: FM tunes by channel, so it
 /// starts at 5 kHz; other modes keep the step already in use.
 const FM_FIRST_VFO_STEP_HZ: u32 = 5_000;
+/// WFM's first step: broadcast FM is on a 100 kHz raster (200 kHz in the
+/// Americas, two steps).
+const WFM_FIRST_VFO_STEP_HZ: u32 = 100_000;
 
 /// The VFO step after `step` (`up`) or before it, staying at the ends.
 fn next_vfo_step(step: u32, up: bool) -> u32 {
@@ -5059,6 +5088,7 @@ impl HpsdrApp {
         // The saved theme; HpsdrApp::ui applies it.
         set_theme_choice(ui_prefs.theme);
         set_layout_choice(ui_prefs.layout);
+        wfm::DEEMPHASIS_US.store(ui_prefs.wfm_deemphasis_us.unwrap_or(wfm::DEEMPHASIS_50_US), Ordering::Relaxed);
         Self {
             state: AppState::Discovering(DiscoveryWindow::new(ctx, true)),
             was_focused: true,
@@ -7184,10 +7214,16 @@ impl eframe::App for HpsdrApp {
                 }
             }
         }
-        if Some(zoom) != self.ui_prefs.zoom || choice != self.ui_prefs.theme || layout != self.ui_prefs.layout {
+        let deemphasis = Some(wfm::DEEMPHASIS_US.load(Ordering::Relaxed));
+        if Some(zoom) != self.ui_prefs.zoom
+            || choice != self.ui_prefs.theme
+            || layout != self.ui_prefs.layout
+            || deemphasis != self.ui_prefs.wfm_deemphasis_us
+        {
             self.ui_prefs.zoom = Some(zoom);
             self.ui_prefs.theme = choice;
             self.ui_prefs.layout = layout;
+            self.ui_prefs.wfm_deemphasis_us = deemphasis;
             self.ui_prefs.save();
         }
         // Dark, Light or the computer's own (Settings -> Display's Theme).
@@ -8294,6 +8330,9 @@ impl eframe::App for HpsdrApp {
                                 apply_mode(connected, mode, dial_freq_hz);
                                 settings_changed = true;
                             }
+                        }
+                        if current_mode == spectrum::Mode::Wfm {
+                            wfm_status_ui(ui, &connected.spectrum);
                         }
 
                         ui.add_space(12.0);
@@ -12858,6 +12897,22 @@ impl eframe::App for HpsdrApp {
                                             "Changing this briefly interrupts audio/spectrum while the demod chain restarts.",
                                         );
                                     }
+                                    // WFM's de-emphasis: every receiver, saved
+                                    // with the UI preferences (HpsdrApp::ui).
+                                    ui.horizontal(|ui| {
+                                        ui.label("WFM de-emphasis:");
+                                        let mut us = wfm::DEEMPHASIS_US.load(Ordering::Relaxed);
+                                        ui.selectable_value(&mut us, wfm::DEEMPHASIS_50_US, "50 \u{b5}s")
+                                            .on_hover_text("Europe and most of the world");
+                                        ui.selectable_value(&mut us, wfm::DEEMPHASIS_75_US, "75 \u{b5}s")
+                                            .on_hover_text("North and South America, South Korea");
+                                        wfm::DEEMPHASIS_US.store(us, Ordering::Relaxed);
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "Broadcast FM (WFM mode): the treble cut that undoes the \
+                                         station's pre-emphasis. The wrong one sounds dull or harsh.",
+                                    );
                                     ui.separator();
 
                                     // BUG FIX: this used to be gated on
@@ -19505,6 +19560,9 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
                 );
                 rx.settings_dirty.store(true, Ordering::Relaxed);
             }
+        }
+        if current_mode == spectrum::Mode::Wfm {
+            wfm_status_ui(ui, &rx.spectrum);
         }
 
         // Same row as the mode buttons, matching the main window's

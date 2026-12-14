@@ -135,6 +135,9 @@ pub enum Mode {
     Digl = 9,
     Sam = 10,
     Drm = 11,
+    /// Broadcast FM, mono and stereo -- not a WDSP mode: demodulated by
+    /// wfm.rs (see WfmDemod), never passed to SetRXAMode.
+    Wfm = 12,
 }
 
 /// What a plain "CW" from a CAT (Kenwood MD3), rigctl ("CW") or TCI
@@ -176,7 +179,7 @@ impl Mode {
     }
 }
 
-pub const ALL_MODES: [Mode; 12] = [
+pub const ALL_MODES: [Mode; 13] = [
     Mode::Lsb,
     Mode::Usb,
     Mode::Dsb,
@@ -189,6 +192,7 @@ pub const ALL_MODES: [Mode; 12] = [
     Mode::Digl,
     Mode::Sam,
     Mode::Drm,
+    Mode::Wfm,
 ];
 
 impl Mode {
@@ -206,6 +210,7 @@ impl Mode {
             Mode::Digl => "DIGL",
             Mode::Sam => "SAM",
             Mode::Drm => "DRM",
+            Mode::Wfm => "WFM",
         }
     }
 }
@@ -483,8 +488,14 @@ pub fn passband_for(mode: Mode, width_hz: f64) -> (f64, f64) {
             let pitch = cw_pitch_hz();
             (pitch - width_hz / 2.0, pitch + width_hz / 2.0)
         }
+        // A broadcast station's channel, whatever the width control
+        // says: wfm.rs filters it, not WDSP.
+        Mode::Wfm => (-WFM_HALF_CHANNEL_HZ, WFM_HALF_CHANNEL_HZ),
     }
 }
+
+/// Half a broadcast FM channel (Hz): the passband shown for Mode::Wfm.
+pub const WFM_HALF_CHANNEL_HZ: f64 = 100_000.0;
 
 /// The TX filter's passband: passband_for's (the RX filter's) with no
 /// `filter` of its own -- Settings -> TX -> TX Filter's "Use RX filter" --
@@ -501,6 +512,8 @@ pub fn tx_passband_for(mode: Mode, width_hz: f64, filter: Option<(f64, f64)>) ->
         Mode::Lsb | Mode::Digl => (-high, -low),
         Mode::Dsb | Mode::Am | Mode::Sam | Mode::Drm | Mode::Fmn => (-high, high),
         Mode::Cwl | Mode::Cwu => passband_for(mode, width_hz),
+        // Never transmitted: tx.rs sends WFM as FM (see tx_mode).
+        Mode::Wfm => passband_for(Mode::Fmn, width_hz.min(max_width_hz(Mode::Fmn))),
     }
 }
 
@@ -523,6 +536,7 @@ pub fn default_width_hz(mode: Mode) -> f64 {
         Mode::Lsb | Mode::Usb => 2700.0,
         Mode::Fmn => 5000.0,
         Mode::Am | Mode::Dsb | Mode::Sam | Mode::Drm | Mode::Spec => 3000.0,
+        Mode::Wfm => 5000.0,
     }
 }
 
@@ -531,6 +545,10 @@ pub struct SpectrumDisplay {
     pub spectrum: Vec<f32>,
     pub waterfall_rows: VecDeque<Vec<f32>>,
     pub meter_db: f64,
+    /// Mode::Wfm: receiving a stereo pilot (see wfm::WfmDemod::stereo).
+    pub wfm_stereo: bool,
+    /// Mode::Wfm at a sample rate it can't use (below 192 kHz): silent.
+    pub wfm_rate_too_low: bool,
     /// Bumped every time feed() below produces a fresh spectrum trace --
     /// at the Spectrum rate (see set_display_rates), not once per UI
     /// repaint. waterfall_revision does the same for waterfall_rows. The UI compares this against what it last saw
@@ -1214,6 +1232,14 @@ struct SpectrumAnalyzer {
     last_pan: Option<f32>,
     /// The analyzer's frame rate, as last set up (see set_zoom_pan).
     last_fps: Option<u32>,
+    /// The receiver's sample rate, for Mode::Wfm's own demodulator.
+    sample_rate: i32,
+    /// Mode::Wfm's demodulator (wfm.rs), made for the de-emphasis in
+    /// `wfm_deemphasis_us`; None there means the rate can't carry WFM.
+    wfm: Option<crate::wfm::WfmDemod>,
+    wfm_deemphasis_us: Option<u32>,
+    /// The last block went through wfm.rs, not WDSP (meter_db).
+    wfm_active: bool,
 }
 
 impl SpectrumAnalyzer {
@@ -1596,6 +1622,10 @@ impl SpectrumAnalyzer {
                 last_zoom: Some(1),
                 last_pan: Some(0.0),
                 last_fps: Some(SPECTRUM_FPS as u32),
+                sample_rate,
+                wfm: None,
+                wfm_deemphasis_us: None,
+                wfm_active: false,
             }
         }
     }
@@ -1779,6 +1809,11 @@ impl SpectrumAnalyzer {
     /// mutate their input buffers in place.
     fn demod(&mut self, samples: &[IqSample], params: DemodParams, passband: (f64, f64)) -> Vec<(f32, f32)> {
         debug_assert_eq!(samples.len(), BUFFER_SIZE);
+
+        self.wfm_active = params.mode == Mode::Wfm;
+        if self.wfm_active {
+            return self.demod_wfm(samples, params);
+        }
 
         if self.last_mode != Some(params.mode) {
             unsafe {
@@ -2123,7 +2158,38 @@ impl SpectrumAnalyzer {
     /// confirmed thread-safe for concurrent access from multiple
     /// threads, so this can't be polled directly from the UI thread.
     fn meter_db(&self) -> f64 {
+        if self.wfm_active {
+            return self.wfm.as_ref().map_or(-150.0, |w| w.meter_db());
+        }
         unsafe { wdsp::GetRXAMeter(self.channel, wdsp::rxaMeterType_RXA_S_AV as c_int) }
+    }
+
+    /// Mode::Wfm: wfm.rs instead of WDSP, which can't (see wfm.rs). WDSP's
+    /// own settings (mode, AGC, noise reduction) are left as they were,
+    /// for when another mode is chosen. Silence of the right length if the
+    /// rate is too low.
+    fn demod_wfm(&mut self, samples: &[IqSample], params: DemodParams) -> Vec<(f32, f32)> {
+        let deemphasis_us = crate::wfm::DEEMPHASIS_US.load(Ordering::Relaxed);
+        if self.wfm_deemphasis_us != Some(deemphasis_us) {
+            self.wfm = crate::wfm::WfmDemod::new(self.sample_rate.max(0) as u32, deemphasis_us);
+            self.wfm_deemphasis_us = Some(deemphasis_us);
+        }
+        let shift_hz = if params.ctun { params.ctun_offset_hz } else { 0.0 };
+        match &mut self.wfm {
+            Some(wfm) => wfm.process(samples, shift_hz),
+            None => vec![(0.0, 0.0); samples.len() * OUTPUT_RATE as usize / self.sample_rate.max(1) as usize],
+        }
+    }
+
+    /// (stereo, rate too low) while on Mode::Wfm; both false otherwise.
+    fn wfm_status(&self) -> (bool, bool) {
+        if !self.wfm_active {
+            return (false, false);
+        }
+        match &self.wfm {
+            Some(wfm) => (wfm.stereo(), false),
+            None => (false, true),
+        }
     }
 }
 
@@ -2451,7 +2517,13 @@ fn run(
         }
         // See DemodParams::meter_calibration_db's own doc comment.
         let meter_db = analyzer.meter_db() + params.meter_calibration_db + charly25_offset_db;
-        display.lock().unwrap().meter_db = meter_db;
+        let (wfm_stereo, wfm_rate_too_low) = analyzer.wfm_status();
+        {
+            let mut d = display.lock().unwrap();
+            d.meter_db = meter_db;
+            d.wfm_stereo = wfm_stereo;
+            d.wfm_rate_too_low = wfm_rate_too_low;
+        }
         let cw_mode = matches!(params.mode, Mode::Cwl | Mode::Cwu);
         let cw_active = cw_mode && cw_decode_enabled.load(Ordering::Relaxed);
         if !cw_active {
