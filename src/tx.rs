@@ -1038,6 +1038,13 @@ impl TxProcessor {
         cessb_enabled: bool,
     ) -> (Vec<f32>, c_int) {
         debug_assert_eq!(mic_samples.len(), TX_BUFFER_SIZE);
+        // Broadcast FM isn't a WDSP mode (spectrum::Mode::Wfm): transmit
+        // with the receiver on WFM goes out as ordinary FM.
+        let (mode, width_hz) = if mode == Mode::Wfm {
+            (Mode::Fmn, width_hz.min(crate::spectrum::max_width_hz(Mode::Fmn)))
+        } else {
+            (mode, width_hz)
+        };
 
         // Live bandpass-freqs update -- see open()'s SetTXABandpassFreqs
         // comment for the full root-cause story. Same

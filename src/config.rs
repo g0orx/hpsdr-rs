@@ -1091,6 +1091,10 @@ pub struct UiPrefs {
     /// default) picks it on a small screen.
     #[serde(default)]
     pub layout: LayoutChoice,
+    /// Broadcast FM's de-emphasis, microseconds (wfm::DEEMPHASIS_US): 50
+    /// in Europe and most of the world, 75 in the Americas. Missing: 50.
+    #[serde(default)]
+    pub wfm_deemphasis_us: Option<u32>,
 }
 
 /// See UiPrefs::layout.
