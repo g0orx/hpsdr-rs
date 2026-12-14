@@ -3024,6 +3024,8 @@ fn apply_midi_binding(
                 if connected.tune_active || connected.two_tone_active {
                     connected.pre_tune_power_watts = None;
                 }
+                // A power set now wins over one held for after Tune.
+                connected.power_after_unkey = None;
             }
         }
         MidiAction::CwSpeed => {
@@ -4230,6 +4232,10 @@ struct ConnectedState {
     /// temporarily overwritten with the reduced tune wattage while
     /// tuning. None whenever tune_active is false.
     pre_tune_power_watts: Option<u32>,
+    /// The TX Power to put back once the radio stops transmitting, after
+    /// Tune or Two Tone ends, and when it ended -- see
+    /// restore_power_after_tune.
+    power_after_unkey: Option<(u32, Instant)>,
     /// Whether the Two-Tone test button is currently engaged --
     /// mutually exclusive with tune_active (mirrors it structurally,
     /// including reusing pre_tune_power_watts/tune_power_watts for
@@ -6085,6 +6091,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 datv_error: None,
                 tune_active: false,
                 pre_tune_power_watts: None,
+                power_after_unkey: None,
                 two_tone_active: false,
                 cw_break_in_active: false,
                 radio_ptt_mox: false,
@@ -6167,6 +6174,8 @@ struct FrameLogic {
 /// (see spawn_logic_service).
 fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogic {
     connected.logic_ran_at = Instant::now();
+    // See restore_power_after_tune.
+    apply_power_after_unkey(connected);
     // None = not running, Some(false) = listening/idle,
     // Some(true) = a client is currently connected. Drives
     // the gray/green/red status text in the main panel.
@@ -6633,6 +6642,8 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
             if connected.tune_active || connected.two_tone_active {
                 connected.pre_tune_power_watts = None;
             }
+            // A power set now wins over one held for after Tune.
+            connected.power_after_unkey = None;
             connected.settings_dirty.store(true, Ordering::Relaxed);
         }
     }
@@ -6649,6 +6660,8 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
             if connected.tune_active || connected.two_tone_active {
                 connected.pre_tune_power_watts = None;
             }
+            // A power set now wins over one held for after Tune.
+            connected.power_after_unkey = None;
             connected.settings_dirty.store(true, Ordering::Relaxed);
         }
     }
@@ -8644,6 +8657,8 @@ impl eframe::App for HpsdrApp {
                                     if connected.tune_active || connected.two_tone_active {
                                         connected.pre_tune_power_watts = None;
                                     }
+                                    // A power set now wins over one held for after Tune.
+                                    connected.power_after_unkey = None;
                                 }
                             });
                         });
@@ -9054,13 +9069,11 @@ impl eframe::App for HpsdrApp {
                                     if let Some(tx) = &connected.tx_handle {
                                         tx.set_tune(false);
                                     }
-                                    if let Some(prev) = connected.pre_tune_power_watts.take() {
-                                        connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
-                                    }
+                                    restore_power_after_tune(connected);
                                     connected.tune_active = false;
                                 } else {
-                                    let current_watts =
-                                        connected.session.tx_power_watts.load(Ordering::Relaxed);
+                                    let current_watts = tx_power_apart_from_tune(connected);
+                                    connected.power_after_unkey = None;
                                     connected.pre_tune_power_watts = Some(current_watts);
                                     // Applied once, as a safety-reduced
                                     // starting point -- NOT continuously
@@ -9089,9 +9102,7 @@ impl eframe::App for HpsdrApp {
                                 if let Some(tx) = &connected.tx_handle {
                                     tx.set_tune(false);
                                 }
-                                if let Some(prev) = connected.pre_tune_power_watts.take() {
-                                    connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
-                                }
+                                restore_power_after_tune(connected);
                                 connected.tune_active = false;
                             }
 
@@ -9140,9 +9151,7 @@ impl eframe::App for HpsdrApp {
                                 if let Some(tx) = &connected.tx_handle {
                                     tx.set_two_tone(false);
                                 }
-                                if let Some(prev) = connected.pre_tune_power_watts.take() {
-                                    connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
-                                }
+                                restore_power_after_tune(connected);
                                 connected.two_tone_active = false;
                             }
 
@@ -14099,7 +14108,8 @@ impl eframe::App for HpsdrApp {
                                             // disarm -- restore the real TX Power rather than
                                             // leaving it at whatever reduced tune/two-tone
                                             // wattage happened to be active.
-                                            if let Some(prev) = connected.pre_tune_power_watts.take() {
+                                            // Nothing is sending now: put it back at once.
+                                            if let Some(prev) = connected.pre_tune_power_watts.take().or(connected.power_after_unkey.take().map(|(watts, _)| watts)) {
                                                 connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
                                             }
                                             connected.tune_active = false;
@@ -15702,7 +15712,7 @@ impl eframe::App for HpsdrApp {
                         tx_profiles: connected.tx_profiles.clone(),
                         tx_profile: connected.tx_profile.clone(),
                         tci_tx_gain: Some(connected.tci_tx_gain),
-                        tx_power_watts: Some(connected.session.tx_power_watts.load(Ordering::Relaxed)),
+                        tx_power_watts: Some(tx_power_apart_from_tune(connected)),
                         cw_keyer_mode: Some(connected.session.cw_keyer.mode.load(Ordering::Relaxed)),
                         cw_keyer_speed_wpm: Some(connected.session.cw_keyer.speed_wpm.load(Ordering::Relaxed)),
                         cw_keyer_weight: Some(connected.session.cw_keyer.weight.load(Ordering::Relaxed)),
@@ -18465,9 +18475,7 @@ fn toggle_tune(connected: &mut ConnectedState) {
             if let Some(tx) = &connected.tx_handle {
                 tx.set_tune(false);
             }
-            if let Some(prev) = connected.pre_tune_power_watts.take() {
-                connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
-            }
+            restore_power_after_tune(connected);
             connected.tune_active = false;
         } else {
             let tune_may_start = !connected.session.mox_active()
@@ -18478,7 +18486,8 @@ fn toggle_tune(connected: &mut ConnectedState) {
                     connected.allow_out_of_band_tx.load(Ordering::Relaxed),
                 );
             if tune_may_start {
-                let current_watts = connected.session.tx_power_watts.load(Ordering::Relaxed);
+                let current_watts = tx_power_apart_from_tune(connected);
+                connected.power_after_unkey = None;
                 connected.pre_tune_power_watts = Some(current_watts);
                 let tune_watts = tune_power_level(connected);
                 connected.session.tx_power_watts.store(tune_watts, Ordering::Relaxed);
@@ -18512,12 +18521,11 @@ fn toggle_two_tone(connected: &mut ConnectedState) {
         if let Some(tx) = &connected.tx_handle {
             tx.set_two_tone(false);
         }
-        if let Some(prev) = connected.pre_tune_power_watts.take() {
-            connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
-        }
+        restore_power_after_tune(connected);
         connected.two_tone_active = false;
     } else {
-        let current_watts = connected.session.tx_power_watts.load(Ordering::Relaxed);
+        let current_watts = tx_power_apart_from_tune(connected);
+        connected.power_after_unkey = None;
         connected.pre_tune_power_watts = Some(current_watts);
         let tune_watts = tune_power_level(connected);
         connected.session.tx_power_watts.store(tune_watts, Ordering::Relaxed);
@@ -18535,6 +18543,50 @@ fn toggle_two_tone(connected: &mut ConnectedState) {
 /// pluto::tx_drive_db). REAL REQUEST (2026-12-09): an absolute wattage,
 /// as in Thetis, rather than the percentage of the TX Power slider it
 /// was until 0.17.
+/// Ends Tune's or Two Tone's hold on TX Power: the power it replaced goes
+/// back once the radio has stopped transmitting, not at once.
+///
+/// REAL REPORT (2026-12-14): TX Power 100 W, Tune at about 12 W -- on
+/// releasing Tune an external peak meter jumped to over 100 W for a
+/// moment. The radio stays keyed after MOX drops while it sends what's
+/// still queued (radio::TxEnd), and for any TX Tail Delay; the last of
+/// the Tune carrier went out then at the full TX Power, put back the
+/// moment Tune was released.
+///
+/// Held at most radio::TX_DRAIN_MAX, the longest the end of an over can
+/// still be leaving: after that only silence (or new speech, keyed again
+/// during a long tail delay) follows, and the next over would otherwise
+/// go out at Tune Power. The tester's own fix (in the P2 sender) bounded
+/// it the same way, at 300 ms.
+fn restore_power_after_tune(connected: &mut ConnectedState) {
+    if let Some(prev) = connected.pre_tune_power_watts.take() {
+        connected.power_after_unkey = Some((prev, Instant::now()));
+    }
+    apply_power_after_unkey(connected);
+}
+
+/// Puts back the power restore_power_after_tune held, once the radio
+/// isn't transmitting or the hold has run out. Called every frame.
+fn apply_power_after_unkey(connected: &mut ConnectedState) {
+    let Some((prev, since)) = connected.power_after_unkey else {
+        return;
+    };
+    if !connected.session.tx_end.transmitting(&connected.session.mox) || since.elapsed() >= radio::TX_DRAIN_MAX {
+        connected.power_after_unkey = None;
+        connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
+    }
+}
+
+/// TX Power as it is apart from Tune or Two Tone: what Tune is to put
+/// back, if Tune or Two Tone holds it; otherwise the power itself. What
+/// a new Tune saves, and what the settings file keeps.
+fn tx_power_apart_from_tune(connected: &ConnectedState) -> u32 {
+    connected
+        .pre_tune_power_watts
+        .or(connected.power_after_unkey.map(|(watts, _)| watts))
+        .unwrap_or_else(|| connected.session.tx_power_watts.load(Ordering::Relaxed))
+}
+
 fn tune_power_level(connected: &ConnectedState) -> u32 {
     connected.tune_power_watts.min(connected.max_tx_power_watts)
 }
@@ -20898,7 +20950,8 @@ fn set_power(connected: &mut ConnectedState, on: bool) {
                 tx.stop_cw_text();
             }
         }
-        if let Some(prev) = connected.pre_tune_power_watts.take() {
+        // Nothing is sending now: put it back at once.
+        if let Some(prev) = connected.pre_tune_power_watts.take().or(connected.power_after_unkey.take().map(|(watts, _)| watts)) {
             connected.session.tx_power_watts.store(prev, Ordering::Relaxed);
         }
         connected.tune_active = false;

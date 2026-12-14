@@ -186,7 +186,7 @@ impl TxEnd {
 /// TXA chain (TxEnd::tail_queued) when tx_iq has run dry first.
 const TX_DRAIN_TAIL_WAIT: Duration = Duration::from_millis(100);
 /// The most the radio stays keyed after MOX drops, whatever is queued.
-const TX_DRAIN_MAX: Duration = Duration::from_millis(400);
+pub(crate) const TX_DRAIN_MAX: Duration = Duration::from_millis(400);
 
 /// One sender's view of TxEnd: decides, packet by packet, whether the
 /// radio is keyed. See TxEnd.
