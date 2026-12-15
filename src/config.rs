@@ -531,6 +531,10 @@ pub struct Config {
     /// See radio::MIC_BOOST (Settings -> TX). Missing means off.
     #[serde(default)]
     pub mic_boost: Option<bool>,
+    /// See radio::MIC_XLR (Settings -> TX, G2 only). Missing means the
+    /// 3.5 mm jack.
+    #[serde(default)]
+    pub mic_xlr: Option<bool>,
     /// Main window's position/size as last seen for THIS radio -- keyed
     /// per-MAC (like the rest of this file) rather than globally, so
     /// each physical radio can reopen its window wherever it was last

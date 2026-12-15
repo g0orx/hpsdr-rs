@@ -775,6 +775,19 @@ pub static KEYER_DRIVE_ALLOWED: AtomicBool = AtomicBool::new(false);
 /// XDMA, which decodes the same packet): TX-specific byte 50 bit 0x02.
 pub static MIC_BOOST: AtomicBool = AtomicBool::new(false);
 
+/// The G2's mic input (Settings -> TX): its front-panel XLR socket
+/// instead of the 3.5 mm jack. Off (3.5 mm) by default, set from the
+/// radio's saved settings when it's started. P2 TX-specific byte 50 bit
+/// 0x20, as deskHPSDR's mic_input_xlr and Thetis's SetMicXlr (whose
+/// network.h names the bit mic_xlr); both offer it for the G2 only.
+pub static MIC_XLR: AtomicBool = AtomicBool::new(false);
+
+/// Whether MIC_XLR applies: the G2 (Saturn), the one board with an XLR
+/// mic input.
+pub fn has_mic_xlr(board: Boards) -> bool {
+    board == Boards::Saturn
+}
+
 /// Whether MIC_BOOST does anything on this board: the same list as
 /// piHPSDR's tx_menu.c, plus the G2. An Ozy's Penny sets its codec over
 /// I2C instead (ozy.rs's init_penny_codec, always with the boost).
@@ -8295,6 +8308,8 @@ fn p2_tx_specific_packet(
     mic_bias_enabled: bool,
     mic_ptt_on_tip: bool,
     mic_boost: bool,
+    // See MIC_XLR.
+    mic_xlr: bool,
     mox_on: bool,
     ps_tx_attenuation: u8,
     // See RadioSession::cw_keyer/cw_mode_active's doc comments.
@@ -8370,6 +8385,7 @@ fn p2_tx_specific_packet(
 
     // Byte 50 -- mic/line routing flags: bit 0x01 (mic_linein) still
     // left at 0/unimplemented (not requested). Bit 0x02: see MIC_BOOST.
+    // Bit 0x20: see MIC_XLR.
     // Bits 0x04/0x08/0x10 confirmed against piHPSDR's new_protocol.c --
     // see RadioSession::mic_ptt_enabled/mic_bias_enabled/
     // mic_ptt_on_tip's doc comments for what each means.
@@ -8385,6 +8401,9 @@ fn p2_tx_specific_packet(
     }
     if mic_bias_enabled {
         b50 |= 0x10;
+    }
+    if mic_xlr {
+        b50 |= 0x20;
     }
     p[50] = b50;
 
@@ -9137,6 +9156,7 @@ fn p2_sender_loop(
                 mic_bias_enabled.load(Ordering::Relaxed),
                 mic_ptt_on_tip.load(Ordering::Relaxed),
                 MIC_BOOST.load(Ordering::Relaxed),
+                MIC_XLR.load(Ordering::Relaxed),
                 mox_on,
                 ps_tx_atten,
                 CwKeyerValues::load(&cw_keyer),
@@ -10412,6 +10432,16 @@ mod tests {
 
     /// Values from the IO board's own frequency-code table
     /// (james.ahlstrom.name/frequencycodes.html, hertz2fcode).
+    /// The G2's XLR mic input is byte 50 bit 0x20, as deskHPSDR and
+    /// Thetis; the other byte 50 bits are left alone.
+    #[test]
+    fn p2_mic_xlr_sets_byte_50_bit_5() {
+        let keyer = CwKeyerValues { mode: 0, speed_wpm: 0, weight: 0, sidetone_volume: 0, sidetone_freq_hz: 0, hang_time_ms: 0 };
+        let packet = |xlr| p2_tx_specific_packet(0, true, false, false, false, xlr, false, 0, keyer, false)[50];
+        assert_eq!(packet(false), 0x00);
+        assert_eq!(packet(true), 0x20);
+    }
+
     #[test]
     fn hl2_iob_fcode_matches_board() {
         assert_eq!(hl2_iob_fcode(0), 0);
