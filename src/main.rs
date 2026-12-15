@@ -930,6 +930,37 @@ fn restore_band_split(connected: &mut ConnectedState) {
     restore_band_squelch(saved, &connected.spectrum);
 }
 
+/// The Low cut control beside Filter width, for the modes that have one
+/// (spectrum::has_low_cut): the filter edge nearest the carrier, Hz. The
+/// TX filter follows it with "Use RX filter". Remembered per mode by
+/// track_low_cut_per_mode. Returns whether it changed.
+fn low_cut_ui(ui: &mut egui::Ui, scroll_accum: &mut f32, spectrum: &SpectrumHandle) -> bool {
+    let mode = spectrum.mode();
+    if !spectrum::has_low_cut(mode) {
+        return false;
+    }
+    let width = spectrum.width_hz();
+    let default = spectrum::default_low_cut_hz(mode, width);
+    let mut low_cut = spectrum.low_cut_hz().unwrap_or(default);
+    ui.add_space(8.0);
+    ui.label("Low cut:").on_hover_text(format!(
+        "The filter edge nearest the carrier (default {default:.0} Hz). TCI's rx_filter_band \
+         sets it too."
+    ));
+    let mut changed = false;
+    if scroll_slider_f64(ui, scroll_accum, &mut low_cut, 0.0..=1000.0, 10.0, " Hz") {
+        spectrum.set_low_cut_hz(Some(low_cut));
+        changed = true;
+    }
+    if spectrum.low_cut_hz().is_some()
+        && ui.small_button("Default").on_hover_text(format!("Back to {default:.0} Hz")).clicked()
+    {
+        spectrum.set_low_cut_hz(None);
+        changed = true;
+    }
+    changed
+}
+
 /// WFM mode's STEREO/MONO indicator, or why it's silent (the sample rate
 /// is below the 192 kHz broadcast FM needs).
 fn wfm_status_ui(ui: &mut egui::Ui, spectrum: &SpectrumHandle) {
@@ -1024,6 +1055,37 @@ fn track_gain_per_mode(
         spectrum.set_gain(gain);
     }
     *gain_mode = mode;
+    true
+}
+
+/// The filter's low cut is remembered per mode (DemodParams::low_cut_hz),
+/// as the width is. Run once per frame with `last`, the (mode, low cut)
+/// seen the frame before: a mode change on its own restores the new
+/// mode's low cut (the default if it has none); a low cut that changed,
+/// by any route (the Low cut control, TCI's rx_filter_band), is stored
+/// for the mode it's now in -- so a client setting the mode and then the
+/// filter, both before the next frame, keeps its filter. Returns whether
+/// it did anything, so the caller can save settings.
+fn track_low_cut_per_mode(
+    spectrum: &SpectrumHandle,
+    memory: &mut std::collections::HashMap<String, f64>,
+    last: &mut (spectrum::Mode, Option<f64>),
+) -> bool {
+    let (mode, low_cut) = (spectrum.mode(), spectrum.low_cut_hz());
+    if (mode, low_cut) == *last {
+        return false;
+    }
+    if mode != last.0 && low_cut == last.1 {
+        let restored = memory.get(mode.label()).copied();
+        spectrum.set_low_cut_hz(restored);
+        *last = (mode, restored);
+        return true;
+    }
+    match low_cut {
+        Some(hz) => memory.insert(mode.label().to_string(), hz),
+        None => memory.remove(mode.label()),
+    };
+    *last = (mode, low_cut);
     true
 }
 
@@ -3441,6 +3503,9 @@ struct ExtraReceiver {
     /// Last filter width used per mode -- see width_for_mode's doc
     /// comment. Keyed by Mode::label().
     width_memory: std::collections::HashMap<String, f64>,
+    /// See track_low_cut_per_mode.
+    low_cut_memory: std::collections::HashMap<String, f64>,
+    low_cut_last: (spectrum::Mode, Option<f64>),
     /// See track_gain_per_mode.
     gain_memory: std::collections::HashMap<String, f32>,
     gain_mode: spectrum::Mode,
@@ -3806,6 +3871,9 @@ struct ConnectedState {
     /// Last filter width used per mode -- see width_for_mode's doc
     /// comment. Keyed by Mode::label().
     width_memory: std::collections::HashMap<String, f64>,
+    /// See track_low_cut_per_mode.
+    low_cut_memory: std::collections::HashMap<String, f64>,
+    low_cut_last: (spectrum::Mode, Option<f64>),
     /// See track_gain_per_mode.
     gain_memory: std::collections::HashMap<String, f32>,
     /// The mode `spectrum`'s AF Gain currently belongs to.
@@ -5863,6 +5931,9 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
             // mirror already reads; the main receiver's AudioOutput
             // plays it, so no new audio device/output is needed.
             let gain_mode = spectrum.mode();
+            let low_cut = cfg.low_cut_memory.get(gain_mode.label()).copied();
+            spectrum.set_low_cut_hz(low_cut);
+            let low_cut_last = (gain_mode, low_cut);
             let cw_sidetone = audio::CwSidetone::start(
                 sidetone_tone,
                 Arc::clone(&session.mox),
@@ -5970,6 +6041,8 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 settings_dirty,
                 band_memory: cfg.band_settings.clone(),
                 width_memory: cfg.width_memory.clone(),
+                low_cut_memory: cfg.low_cut_memory.clone(),
+                low_cut_last,
                 gain_memory: cfg.gain_memory.clone(),
                 gain_mode,
                 ctun,
@@ -6423,11 +6496,12 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
         connected.cw_break_in_active = false;
     }
     let current_width = connected.spectrum.width_hz();
+    let current_low_cut = connected.spectrum.low_cut_hz();
     // Reused by resolve_tune (clamping a CTUN target so the
     // passband stays fully on-screen) and by the passband
     // overlay drawn below -- computed once here rather than
     // separately in both places.
-    let passband = spectrum::passband_for(current_mode, current_width);
+    let passband = spectrum::passband_with_low_cut(current_mode, current_width, current_low_cut);
 
     {
         let mut web_tci_addr = connected.web_tci_addr.lock().unwrap();
@@ -6488,6 +6562,7 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
                 let (low, high) = spectrum::tx_passband_for(
                     connected.spectrum.mode(),
                     connected.spectrum.width_hz(),
+                    connected.spectrum.low_cut_hz(),
                     connected.tx_filter.edges(),
                 );
                 (low.round() as i32, high.round() as i32)
@@ -6880,6 +6955,9 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
     update_radio_monitor(connected);
     midi_feedback(connected);
 
+    if track_low_cut_per_mode(&connected.spectrum, &mut connected.low_cut_memory, &mut connected.low_cut_last) {
+        connected.settings_dirty.store(true, Ordering::Relaxed);
+    }
     if track_gain_per_mode(&connected.spectrum, &mut connected.gain_memory, &mut connected.gain_mode) {
         connected.settings_dirty.store(true, Ordering::Relaxed);
     }
@@ -6958,7 +7036,7 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
     // (tx_inset_shown_hz, for draw_tx_spectrum_inset).
     let tx_spectrum_rate = if connected.device.protocol == 2 { 192_000.0 } else { 48_000.0 };
     // The TX filter's own passband (Settings -> TX -> TX Filter).
-    let tx_passband = spectrum::tx_passband_for(current_mode, current_width, connected.tx_filter.edges());
+    let tx_passband = spectrum::tx_passband_for(current_mode, current_width, current_low_cut, connected.tx_filter.edges());
     let tx_inset_filter_hz = tx_inset_filter(current_mode, tx_passband);
     let tx_inset_shown_hz = if connected.duplex {
         let (zoom, pan, shown) = tx_inset_zoom_pan(tx_inset_window(tx_inset_filter_hz), tx_spectrum_rate);
@@ -8377,6 +8455,9 @@ impl eframe::App for HpsdrApp {
                             connected
                                 .width_memory
                                 .insert(current_mode.label().to_string(), width);
+                            settings_changed = true;
+                        }
+                        if low_cut_ui(ui, &mut connected.slider_scroll_accum, &connected.spectrum) {
                             settings_changed = true;
                         }
                     });
@@ -15748,6 +15829,7 @@ impl eframe::App for HpsdrApp {
                                 bandstacks: rx.bandstacks.clone(),
                                 bandstack_index: rx.bandstack_index.clone(),
                                 width_memory: rx.width_memory.clone(),
+                                low_cut_memory: rx.low_cut_memory.clone(),
                                 gain_memory: {
                                     let mut m = rx.gain_memory.clone();
                                     m.insert(rx.gain_mode.label().to_string(), rx.spectrum.gain());
@@ -15860,6 +15942,7 @@ impl eframe::App for HpsdrApp {
                         antenna: None,
                         band_settings: connected.band_memory.clone(),
                         width_memory: connected.width_memory.clone(),
+                        low_cut_memory: connected.low_cut_memory.clone(),
                         gain_memory: {
                             let mut m = connected.gain_memory.clone();
                             m.insert(connected.gain_mode.label().to_string(), connected.spectrum.gain());
@@ -18567,7 +18650,7 @@ fn apply_tci_rx2_requests(rx: &mut ExtraReceiver, req: tci::Rx2Requests) -> bool
         // the hardware and smeared the waterfall.
         let lo = rx.frequency_hz.load(Ordering::Relaxed);
         let sample_rate = rx.sample_rate_hz.load(Ordering::Relaxed);
-        let passband = spectrum::passband_for(rx.spectrum.mode(), rx.spectrum.width_hz());
+        let passband = rx.spectrum.passband();
         let (effective, retune) = resolve_tune(rx.ctun, lo, sample_rate, passband, hz);
         if retune.is_some() || effective != hz {
             rx.frequency_hz.store(hz, Ordering::Relaxed);
@@ -19248,6 +19331,9 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
     let mut rx = rx.lock().unwrap();
     {
         let rx = &mut *rx;
+        if track_low_cut_per_mode(&rx.spectrum, &mut rx.low_cut_memory, &mut rx.low_cut_last) {
+            rx.settings_dirty.store(true, Ordering::Relaxed);
+        }
         if track_gain_per_mode(&rx.spectrum, &mut rx.gain_memory, &mut rx.gain_mode) {
             rx.settings_dirty.store(true, Ordering::Relaxed);
         }
@@ -19291,7 +19377,7 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
     let current_width = rx.spectrum.width_hz();
     // Reused by resolve_tune (clamping a CTUN target so the passband
     // stays fully on-screen) and by the passband overlay drawn below.
-    let passband = spectrum::passband_for(current_mode, current_width);
+    let passband = rx.spectrum.passband();
     let current_gain = rx.spectrum.gain();
     let (spectrum_row, waterfall_data_revision, newest_waterfall_row) = {
         let d = rx.spectrum.display.lock().unwrap();
@@ -19657,6 +19743,10 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
         if scroll_slider_f64(ui, &mut rx.slider_scroll_accum, &mut width, 50.0..=spectrum::max_width_hz(current_mode), 50.0, " Hz") {
             rx.spectrum.set_width_hz(width);
             rx.width_memory.insert(current_mode.label().to_string(), width);
+            rx.settings_dirty.store(true, Ordering::Relaxed);
+        }
+        let rx_fields = &mut *rx;
+        if low_cut_ui(ui, &mut rx_fields.slider_scroll_accum, &rx_fields.spectrum) {
             rx.settings_dirty.store(true, Ordering::Relaxed);
         }
     });
@@ -20993,6 +21083,9 @@ fn spawn_extra_receiver(
     let controls_minimized = saved.and_then(|s| s.controls_minimized).unwrap_or(false);
 
     let gain_mode = spectrum.mode();
+    let low_cut_memory = saved.map(|s| s.low_cut_memory.clone()).unwrap_or_default();
+    let low_cut = low_cut_memory.get(gain_mode.label()).copied();
+    spectrum.set_low_cut_hz(low_cut);
     Some(Arc::new(Mutex::new(ExtraReceiver {
         ddc_index: idx,
         iq_buffer,
@@ -21041,6 +21134,8 @@ fn spawn_extra_receiver(
         bandstacks: saved.map(|s| s.bandstacks.clone()).unwrap_or_default(),
         bandstack_index: saved.map(|s| s.bandstack_index.clone()).unwrap_or_default(),
         width_memory: saved.map(|s| s.width_memory.clone()).unwrap_or_default(),
+        low_cut_memory,
+        low_cut_last: (gain_mode, low_cut),
         gain_memory: saved.map(|s| s.gain_memory.clone()).unwrap_or_default(),
         gain_mode,
         ctun,
@@ -21176,6 +21271,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
     );
     spectrum.set_mode(mode);
     spectrum.set_width_hz(width_hz);
+    spectrum.set_low_cut_hz(connected.spectrum.low_cut_hz());
     spectrum.set_gain(gain);
     spectrum.set_muted(muted);
     spectrum.set_agc(agc);
@@ -21406,6 +21502,7 @@ fn change_extra_receiver_sample_rate(rx: &mut ExtraReceiver, new_rate: u32) {
     );
     spectrum.set_mode(mode);
     spectrum.set_width_hz(width_hz);
+    spectrum.set_low_cut_hz(rx.spectrum.low_cut_hz());
     spectrum.set_gain(gain);
     spectrum.set_muted(muted);
     spectrum.set_agc(agc);

@@ -413,6 +413,9 @@ pub fn ps_state_name(state: i32) -> String {
 #[derive(Copy, Clone)]
 pub struct TxParams {
     pub mode: Mode,
+    /// The RX filter's low cut (DemodParams::low_cut_hz), for TX Filter's
+    /// "Use RX filter".
+    pub low_cut_hz: Option<f64>,
     pub mic_gain: f32,
     /// Settings -> TX -> TX Filter's own edges, `(low, high)` Hz, or None
     /// to follow the RX filter (width_hz) -- see
@@ -480,6 +483,7 @@ impl Default for TxParams {
     fn default() -> Self {
         Self {
             mode: Mode::Usb,
+            low_cut_hz: None,
             // CHANGED (2026-09-08): was 0.5 (-6dB), a deliberately
             // conservative starting point -- real-hardware testing found
             // that too quiet in practice (both a local pipewire mic and
@@ -1029,6 +1033,7 @@ impl TxProcessor {
         mode: Mode,
         mic_gain: f32,
         width_hz: f64,
+        low_cut_hz: Option<f64>,
         filter: Option<(f64, f64)>,
         tune: bool,
         two_tone: bool,
@@ -1052,7 +1057,7 @@ impl TxProcessor {
         // keyed on the computed (f_low, f_high) pair instead of the
         // raw mode/width so a width change alone (same mode) still
         // triggers it.
-        let passband = crate::spectrum::tx_passband_for(mode, width_hz, filter);
+        let passband = crate::spectrum::tx_passband_for(mode, width_hz, low_cut_hz, filter);
         if self.last_passband != Some(passband) {
             unsafe {
                 wdsp::SetTXABandpassFreqs(self.channel, passband.0, passband.1);
@@ -2280,6 +2285,7 @@ fn run(
                             p.mode,
                             p.mic_gain,
                             p.width_hz,
+                            p.low_cut_hz,
                             p.filter,
                             false,
                             false,
@@ -2651,6 +2657,7 @@ fn run(
             let rx = rx.lock().unwrap();
             p.mode = rx.mode;
             p.width_hz = rx.width_hz;
+            p.low_cut_hz = rx.low_cut_hz;
         }
         processor.set_ctcss(p.ctcss_hz);
         processor.set_fm_deviation(p.fm_deviation_hz);
@@ -2668,6 +2675,7 @@ fn run(
                 p.mode,
                 p.mic_gain,
                 p.width_hz,
+                p.low_cut_hz,
                 p.filter,
                 p.tune,
                 p.two_tone,
@@ -3252,7 +3260,7 @@ mod tune_tone_tests {
         for _ in 0..8 {
             for _ in 0..(12_000 / TX_BUFFER_SIZE) {
                 let (iq, _) =
-                    processor.process(&mic, mode, 1.0, width_hz, None, true, false, EqualizerParams::default(), false, 0.0, false);
+                    processor.process(&mic, mode, 1.0, width_hz, None, None, true, false, EqualizerParams::default(), false, 0.0, false);
                 let mut q = iq_buf.lock().unwrap();
                 for pair in iq.chunks_exact(2) {
                     q.push_back(IqSample { i: (pair[0] * PS_IQ_NORM) as i32, q: (pair[1] * PS_IQ_NORM) as i32 });
@@ -3405,7 +3413,7 @@ mod ctcss_tests {
                     })
                     .collect();
                 let (iq, err) =
-                    p.process(&mic, Mode::Fmn, 1.0, 5000.0, None, false, false, EqualizerParams::default(), false, 0.0, false);
+                    p.process(&mic, Mode::Fmn, 1.0, 5000.0, None, None, false, false, EqualizerParams::default(), false, 0.0, false);
                 // Paced like the real TX thread, so WDSP's own worker
                 // keeps up (fexchange0 hands back zeros otherwise).
                 thread::sleep(Duration::from_millis(15));

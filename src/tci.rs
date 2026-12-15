@@ -133,7 +133,7 @@
 */
 
 use crate::debug_log::DebugLog;
-use crate::spectrum::{Agc, DemodParams, Mode, NoiseBlanker, NoiseReduction, passband_for};
+use crate::spectrum::{Agc, DemodParams, Mode, NoiseBlanker, NoiseReduction};
 use std::collections::{HashMap, VecDeque};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -1011,7 +1011,7 @@ fn handle_client(
     let if_offset = freq as i64 - dds_freq;
     let params = *demod_params.lock().unwrap().clone().lock().unwrap();
     let mode = params.mode;
-    let (pb_low, pb_high) = passband_for(mode, params.width_hz);
+    let (pb_low, pb_high) = params.passband();
     let nb_on = params.noise_blanker != NoiseBlanker::Off;
     let nr_on = params.noise_reduction != NoiseReduction::Off;
 
@@ -2295,7 +2295,7 @@ fn tx_frequency_state(
 fn receiver_live_state(rx: u32, f: &Rx2State, params: &DemodParams) -> Vec<(String, String)> {
     let freq = f.frequency_hz;
     let dds_freq = f.dds_hz as i64;
-    let (pb_low, pb_high) = passband_for(params.mode, params.width_hz);
+    let (pb_low, pb_high) = params.passband();
     let nb_on = params.noise_blanker != NoiseBlanker::Off;
     let nr_on = params.noise_reduction != NoiseReduction::Off;
     let nb_stage = if params.noise_blanker == NoiseBlanker::Nb2 { 2 } else { 1 };
@@ -2860,7 +2860,7 @@ fn control_command(cmd: &str, share: &crate::remote::RemoteShare, params: &Mutex
     let number = |i: usize| values.get(i).and_then(|v| v.parse::<f64>().ok());
     let boolean = |i: usize| values.get(i).and_then(|v| v.to_ascii_lowercase().parse::<bool>().ok());
     if values.is_empty() {
-        let (pb_low, pb_high) = passband_for(p.mode, p.width_hz);
+        let (pb_low, pb_high) = p.passband();
         return Some(Some(match name.as_str() {
             "tune" => format!("tune:{rx},{};", tx.tune),
             "split_enable" => format!("split_enable:{rx},{};", tx.split),
@@ -2915,6 +2915,11 @@ fn control_command(cmd: &str, share: &crate::remote::RemoteShare, params: &Mutex
             if let (Some(low), Some(high)) = (number(0), number(1)) {
                 if let Some(width) = width_for_band(p.mode, low, high) {
                     p.width_hz = width.clamp(50.0, 20_000.0);
+                    // The edge nearest the carrier too, as Thetis sets
+                    // both (REAL REQUEST 2026-12-15).
+                    if let Some(low_cut) = low_cut_for_band(p.mode, low, high) {
+                        p.low_cut_hz = Some(low_cut);
+                    }
                     // Receiver 0's: the TX filter follows (main.rs).
                     if rx != "1" {
                         share.filter_changed();
@@ -2994,8 +2999,9 @@ fn control_command(cmd: &str, share: &crate::remote::RemoteShare, params: &Mutex
 /// `mode`: hpsdr-rs's filters are a width placed by the mode (see
 /// spectrum::passband_for), so a passband the mode can't make is
 /// matched by its width -- the edge away from the carrier for SSB and
-/// digital, the whole span for CW, the wider side for AM and FM. None
-/// for nonsense (high not above low).
+/// digital (whose other edge is the low cut, see low_cut_for_band), the
+/// whole span for CW, the wider side for AM and FM. None for nonsense
+/// (high not above low).
 fn width_for_band(mode: Mode, low: f64, high: f64) -> Option<f64> {
     if high <= low {
         return None;
@@ -3007,6 +3013,38 @@ fn width_for_band(mode: Mode, low: f64, high: f64) -> Option<f64> {
         Mode::Am | Mode::Sam | Mode::Dsb | Mode::Fmn | Mode::Drm | Mode::Wfm => low.abs().max(high.abs()),
     })
     .filter(|w| *w > 0.0)
+}
+
+/// The low cut (spectrum::DemodParams::low_cut_hz) a `low`-`high`
+/// passband asks for in a mode that has one (spectrum::has_low_cut): the
+/// edge nearest the carrier, as Hz from it. None for other modes, or a
+/// passband straddling the carrier (no low cut, so 0).
+fn low_cut_for_band(mode: Mode, low: f64, high: f64) -> Option<f64> {
+    if !crate::spectrum::has_low_cut(mode) || high <= low {
+        return None;
+    }
+    Some(match mode {
+        Mode::Lsb | Mode::Digl => (-high).max(0.0),
+        _ => low.max(0.0),
+    })
+}
+
+#[cfg(test)]
+mod low_cut_tests {
+    use super::*;
+
+    #[test]
+    fn low_cut_for_band_takes_the_edge_nearest_the_carrier() {
+        assert_eq!(low_cut_for_band(Mode::Usb, 300.0, 2700.0), Some(300.0));
+        assert_eq!(low_cut_for_band(Mode::Lsb, -2700.0, -250.0), Some(250.0));
+        assert_eq!(low_cut_for_band(Mode::Digu, 100.0, 3000.0), Some(100.0));
+        assert_eq!(low_cut_for_band(Mode::Digl, -3000.0, 0.0), Some(0.0));
+        // Straddling the carrier: no low cut.
+        assert_eq!(low_cut_for_band(Mode::Usb, -100.0, 2700.0), Some(0.0));
+        assert_eq!(low_cut_for_band(Mode::Am, -5000.0, 5000.0), None);
+        assert_eq!(low_cut_for_band(Mode::Cwu, 350.0, 850.0), None);
+        assert_eq!(low_cut_for_band(Mode::Usb, 2700.0, 300.0), None);
+    }
 }
 
 /// TCI's volume, dB, as this project's linear gain: as Thetis, -60 dB
@@ -4548,7 +4586,7 @@ mod remote_tests {
 
         // Settings.
         ws.send(Message::Text(
-            "drive:0,40;tune_drive:0,30;tune:0,true;rx_filter_band:0,-2400,-150;volume:-20;\
+            "drive:0,40;tune_drive:0,30;tune:0,true;rx_filter_band:0,-2400,-300;volume:-20;\
              agc_mode:0,fast;agc_gain:0,90;sql_enable:0,true;sql_level:0,-70;"
                 .into(),
         ))
@@ -4559,6 +4597,8 @@ mod remote_tests {
         assert_eq!((control.tune, control.tune_power_percent), (Some(true), Some(30)));
         let p = *params.lock().unwrap();
         assert_eq!(p.width_hz, 2400.0);
+        assert_eq!(p.low_cut_hz, Some(300.0), "the edge nearest the carrier too, as Thetis");
+        assert_eq!(p.passband(), (-2400.0, -300.0));
         assert!(server.take_filter_changed(), "the TX filter to follow");
         assert!(!server.take_filter_changed());
         assert!((p.gain - 0.1).abs() < 1e-6, "{}", p.gain);
@@ -4568,7 +4608,15 @@ mod remote_tests {
         // Confirmed once LIVE_HOLD is over -- with what the radio did:
         // here nothing ran main.rs, so tune stays off.
         let later = read_for(&mut ws, 600);
-        for want in ["agc_mode:0,fast", "agc_gain:0,90", "sql_enable:0,true", "sql_level:0,-70", "volume:-20.0", "tune:0,false"] {
+        for want in [
+            "agc_mode:0,fast",
+            "agc_gain:0,90",
+            "sql_enable:0,true",
+            "sql_level:0,-70",
+            "volume:-20.0",
+            "tune:0,false",
+            "rx_filter_band:0,-2400,-300",
+        ] {
             assert!(later.iter().any(|m| m == want), "no {want} in {later:?}");
         }
 
