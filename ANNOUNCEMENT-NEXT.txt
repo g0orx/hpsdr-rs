@@ -20,6 +20,9 @@ Receive
   covering 88-108 MHz. Needs a sample rate of 192 kHz or more; a
   STEREO/MONO indicator shows next to the mode buttons; de-emphasis
   50 us or 75 us (the Americas) in Settings -> RX.
+- The RX filter's low cut can be set for SSB and digital modes, with a
+  Low cut control beside Filter width, and TCI's rx_filter_band now
+  sets both edges, as Thetis does.
 
 Transmit
 - No power spike when Tune or Two Tone ends: TX Power now goes back

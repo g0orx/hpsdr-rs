@@ -8,6 +8,7 @@
 ## Receive
 
 - **WFM: broadcast FM, in stereo.** A new mode next to FM, for an RTL-SDR (or any receiver) covering the 88-108 MHz FM broadcast band. A station is about 200 kHz wide, too wide for WDSP, so WFM has its own demodulator, and needs a Sample Rate of 192 kHz or more (it says so beside the mode buttons when it's lower). Stereo when the station sends its 19 kHz pilot, shown by a **STEREO** / **MONO** indicator next to the mode buttons, fading to mono when the pilot is lost. De-emphasis is 50 µs (Europe and most of the world) or 75 µs (the Americas) in Settings → RX. The VFO step starts at 100 kHz. TCI and rigctl report it as WFM; transmitting while on WFM sends ordinary FM.
+- **The RX filter's low cut can be set** for USB, LSB, DIGU and DIGL: a **Low cut** control beside Filter width (in each receiver's window), with **Default** going back to 150 Hz for SSB or 0 Hz for digital modes. It's remembered per mode, like the width. **TCI's `rx_filter_band` now sets both edges**, as Thetis does: before, only the edge away from the carrier was used, so a client asking for, say, 300-2700 Hz got 150-2700 Hz. TX Filter's **Use RX filter** follows the low cut too. Thanks to the user who asked for it.
 
 ## Transmit
 
