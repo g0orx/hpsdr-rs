@@ -20,12 +20,27 @@ to feed a decoder like WSJT-X, instead of or alongside real speakers.
 Changing this restarts local RX playback immediately on the newly selected
 device.
 
+**None (radio only)**, at the end of the main receiver's list, plays
+nothing on the computer: no sound card is opened, for listening on the
+radio's own speaker or headphones with Settings → RX → [Send RX audio to
+radio](15-settings-rx.md#send-rx-audio-to-radio). Recording and TCI audio
+carry on. A note under the list warns if Send RX audio to radio is off,
+as the receiver then isn't heard anywhere. (The main window's **Mute**
+also silences only the computer, while the radio still gets the audio.)
+
 ## TX audio: Input device
 
 Where TX audio is captured from. **(System Default)** uses your OS's
 default microphone; otherwise pick any listed input device -- for example
 a virtual cable to feed TX audio in from another application instead of a
 real microphone.
+
+On Linux, a USB microphone's own entry goes straight to the hardware and
+skips the input level set in the system's sound settings, so it can be
+far quieter than the same microphone through **(System Default)** (a
+real case: one at 153% gave 2-3 W, and full power from System Default).
+If a USB microphone seems too quiet, make it the system's default input
+and pick **(System Default)** here.
 
 Changing this restarts mic capture immediately, without needing to
 disable/re-enable transmit (Settings → TX).
@@ -59,8 +74,8 @@ ALSA offers each sound card several ways (`hw:`, `plughw:`, `hdmi:`,
 `dmix:` and others), all under the card's name. Each name is listed once,
 and opens the way most likely to work alongside other programs: the
 card's own default (`sysdefault:`), or `plughw:`, which converts to any
-rate and format the card needs. (Before the release after 0.18.0 a card
-could be listed many times, and picking it could fall back to the
+rate and format the card needs. (Before 0.18.1 a card could
+be listed many times, and picking it could fall back to the
 system default.)
 
 If they're not listed, install ALSA's PulseAudio plugin and `pactl`, then

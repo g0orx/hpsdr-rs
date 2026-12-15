@@ -110,11 +110,13 @@ streaming), both directly and through TCI Remote Compactor.
   Power (`tune_drive`, also a percentage of the radio's maximum), the filter (`rx_filter_band`), volume (`volume`
   or `rx_volume`, dB from -60 to 0), AGC (`agc_mode`, `agc_gain`) and
   squelch (`sql_enable`, `sql_level`), as in Thetis; sending one with
-  only the receiver asks for its current value. hpsdr-rs's filters are a
-  width placed by the mode, so `rx_filter_band` sets the width nearest
-  the passband asked for (e.g. `-2400,-150` in LSB is 2.4 kHz). As with
-  the filter control here, the TX filter follows, and the width is
-  remembered for the mode.
+  only the receiver asks for its current value. `rx_filter_band` sets
+  both edges in USB, LSB, DIGU and DIGL, as Thetis does: the far one is
+  the filter width, the one nearest the carrier the
+  [Low cut](02-main-window.md#bands-and-modes) (e.g. `-2400,-300` in LSB
+  is -2400 to -300 Hz). In AM, FM and CW, which have no low cut, it sets
+  the width nearest the passband asked for. As with the filter controls
+  here, the TX filter follows, and both are remembered for the mode.
 - **More controls, as Thetis's TCI** -- each reported to clients as it
   changes, and settable by them:
   - `rx_step_att_ex` / `rx_step_att_enabled_ex` -- the RX attenuation,

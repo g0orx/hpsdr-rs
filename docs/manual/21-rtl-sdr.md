@@ -66,6 +66,15 @@ different port makes it look like a new dongle.
 - An **RTL-SDR Blog V4** has a built-in HF upconverter, so it stays on
   the tuner below 28.8 MHz and the choice isn't shown.
 
+## Broadcast FM
+
+The [**WFM**](02-main-window.md#wfm-broadcast-fm) mode receives FM
+broadcast stations (88-108 MHz), in stereo. Choose a Sample rate of
+**192 kHz or more** (WFM is silent below that), tune with **Gen** (the
+VFO step starts at 100 kHz, the broadcast channel spacing in Europe; use
+two steps where stations are 200 kHz apart) and click a station on the
+spectrum. **STEREO** beside the mode buttons shows a stereo station.
+
 ## RF Gain
 
 - **RF Gain** (0-50 dB), on the main window next to AGC Gain, sets the

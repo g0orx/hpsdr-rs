@@ -47,8 +47,8 @@ status lines, warnings, and the reason if it stops -- to a log file:
 `~/.config/hpsdr-rs/hpsdr-rs.log`, with the previous run's kept as
 `hpsdr-rs.prev.log`. Its first line names the version. Started from a
 terminal, it prints there instead, as before; so does output sent
-somewhere on purpose, such as `hpsdr-rs 2> out.txt`. (Before the release
-after 0.18.0 there was no log file: from the menu the output went
+somewhere on purpose, such as `hpsdr-rs 2> out.txt`. (Before 0.18.1 there
+was no log file: from the menu the output went
 wherever the desktop sent it: on Raspberry Pi OS to `~/.xsession-errors`,
 on Ubuntu to the journal, seen with
 `journalctl --user -t hpsdr-rs.desktop -b`.)

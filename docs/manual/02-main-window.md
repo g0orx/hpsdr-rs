@@ -20,7 +20,7 @@ and [band stack](#band-stack) entry (e.g. **20m-1**) and the **VFO step**
 Step Up/Down** tune by, landing on multiples of it; MIDI's **VFO Step
 Size +/-** actions change it. Each mode remembers its own step, so FM can
 tune by channel while SSB and CW keep a small step. FM starts at 5 kHz
-the first time; other modes start with the step already in use. You can
+the first time, WFM at 100 kHz; other modes start with the step already in use. You can
 tune it several ways:
 
 - **Scroll** over a digit of the frequency display: steps that digit up
@@ -393,13 +393,36 @@ where you are. A MIDI band button (Band 20m etc.) and a remote client's band
 buttons step the stack the same way.
 
 Below that, a row of mode buttons: **LSB, USB, DSB, CWL, CWU, FM, AM, DIGU,
-SPEC, DIGL, SAM, DRM**.
+SPEC, DIGL, SAM, DRM, WFM**.
 
 Next to the mode row, **Filter width** sets the demodulator passband width
-in Hz (50-5000 Hz, or up to 8000 Hz in FM). Each mode remembers its own last-used width. **USB**
-and **LSB** filters start 150 Hz from the carrier; **DIGU** and **DIGL**
-start at 0 Hz, using the whole audio passband (e.g. for a high-speed
-modem) -- for transmit as well as receive.
+in Hz (50-5000 Hz, or up to 8000 Hz in FM). Each mode remembers its own last-used width.
+
+In **USB, LSB, DIGU** and **DIGL**, **Low cut** beside it sets the
+filter's other edge, the one nearest the carrier, from 0 Hz up to 100 Hz
+below the width: e.g. a width of 3000 and a Low cut of 2000 is a
+2000-3000 Hz filter for a digital mode. Unless you set it, **USB** and
+**LSB** filters start 150 Hz from the carrier and **DIGU** and **DIGL**
+at 0 Hz, using the whole audio passband (e.g. for a high-speed modem);
+**Default**, shown once you've moved it, goes back to that. Each mode
+remembers its own Low cut, as it does its width, and a TCI client's
+`rx_filter_band` sets it too. With
+[TX Filter](17-settings-tx.md#tx-filter)'s **Use RX filter**, transmit
+uses the same edges.
+
+### WFM (broadcast FM)
+
+**WFM** receives FM broadcast stations (88-108 MHz), in stereo, e.g. with
+an [RTL-SDR](21-rtl-sdr.md#broadcast-fm). A station is about 200 kHz
+wide, far wider than any other mode's filter, so WFM has its own
+demodulator and needs a [Sample rate](15-settings-rx.md#sample-rate) of
+**192 kHz or more**; below that it's silent and says **WFM needs 192 kHz
+or more** beside the mode buttons. Otherwise that spot shows **STEREO**
+while the station's 19 kHz stereo pilot is received, or **MONO** (a mono
+station, or one too weak for stereo, which fades smoothly to mono). The
+passband drawn is the 200 kHz channel; Filter width has no effect. The
+[de-emphasis](15-settings-rx.md#wfm-de-emphasis) is set in Settings → RX.
+Transmitting while on WFM sends ordinary FM.
 
 ## Audio gain
 
@@ -409,7 +432,9 @@ volume). The slider reads 0-100% but moves in dB (-100 to +30 dB; hover
 over it for the dB), so each step is an equal relative loudness change
 across the whole range rather than the low end being too coarse and the
 high end too fine on a plain linear scale. **Mic gain** reads the same
-way, over -60 to +6 dB.
+way, over -60 to +40 dB, with its dB written beside it rather than on
+hover, so it doesn't cover the **Mic level** readout you watch while
+setting it. A quiet USB microphone may need +20 dB or more.
 
 Each mode remembers its own Audio gain, as it does its filter width, so
 turning FM down doesn't change USB or CW. FM runs without AGC, so at the

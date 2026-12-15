@@ -154,6 +154,8 @@ footer a { color: var(--accent); }
         <li>Spectrum and waterfall with Click-to-Tune, adjustable dB range, palettes and automatic floor tracking. Waterfall Auto follows the noise floor and keeps a fixed contrast, so signals stand out on any band. Separate update rates for the spectrum and the waterfall, 1 to 30 a second.</li>
         <li>Tune by scrolling the digit under the mouse, by the VFO step on the spectrum, or by tapping a VFO to type a frequency. The last 3 digits (the Hz) are smaller, so the MHz and kHz stand out.</li>
         <li>SSB, CW, AM, FM and digital modes. Filter, AF gain and mode remembered per mode and per band; band stack with 3 memories per band.</li>
+        <li>Broadcast FM (WFM) in stereo, for an RTL-SDR or any receiver covering 88-108 MHz.</li>
+        <li>Both filter edges adjustable in SSB and digital modes, down to a 100 Hz wide filter anywhere in the audio passband; TCI clients set both edges, as with Thetis.</li>
         <li>NB/NB2, NR/NR2/NNR, SNB and squelch. AGC Off, Long, Slow, Medium or Fast, with adjustable gain.</li>
         <li>Diversity reception on radios with two ADCs, and an RX equalizer.</li>
         <li>Built-in CW decoder, and recording to WAV.</li>
@@ -164,7 +166,8 @@ footer a { color: var(--accent); }
       <h2>Transmit</h2>
       <ul class="f">
         <li>Mic audio through WDSP's TX chain with ALC, compressor, TX equalizer and power/SWR/ALC meters. Also works with no local mic (CW, TCI audio, the radio's own mic).</li>
-        <li>Optional 20 dB boost on the radio's own mic input, for a mic with a low output (ANAN and Hermes radios).</li>
+        <li>Optional 20 dB boost on the radio's own mic input, for a mic with a low output (ANAN and Hermes radios), and Mic gain up to +40 dB for a quiet USB microphone.</li>
+        <li>TX filter following the RX filter, or with its own edges, as narrow as 100 Hz anywhere in the audio passband.</li>
         <li>PureSignal PA linearisation on both protocols, switchable live.</li>
         <li>9-point PA calibration per band and a TX spectrum. Tune and the two-tone test transmit at their own Tune Power, in watts, whatever TX Power is set to.</li>
         <li>Dual VFO with Split and Duplex; the spectrum scale follows the TX frequency while transmitting.</li>
@@ -181,7 +184,7 @@ footer a { color: var(--accent); }
         <li>MIDI control surfaces with learn mode and Thetis Midi2Cat import.</li>
         <li>Raspberry Pi front panels: piHPSDR's Controller 1, 2 V1, 2 V2, the G2 V1 front panel and the G2 Ultra's serial front panel.</li>
         <li>Open-collector outputs, filter boards (Alex, Apollo, Charly25, N2ADR), per-band RX/TX antennas, HL2 IO board and audio codec add-on.</li>
-        <li>Selectable audio devices, for virtual audio cables, including virtual devices made in PipeWire or PulseAudio on Linux.</li>
+        <li>Selectable audio devices, for virtual audio cables, including virtual devices made in PipeWire or PulseAudio on Linux. Or no sound card at all, listening on the radio's own speaker.</li>
       </ul>
     </section>
 

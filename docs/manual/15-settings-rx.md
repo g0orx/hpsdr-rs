@@ -19,6 +19,14 @@ spectrum while the demod chain restarts (on an RX-888, this also stops
 and restarts USB streaming, so it's a bigger interruption than a real
 radio's own live rate change, but still brief).
 
+## WFM de-emphasis
+
+**50 µs** (the default; Europe and most of the world) or **75 µs** (North
+and South America, South Korea): the treble cut that undoes a broadcast
+FM station's pre-emphasis, for [WFM](02-main-window.md#wfm-broadcast-fm).
+The wrong one sounds dull or harsh. It's for every receiver and every
+radio, and kept for next time.
+
 ## ADC and antenna (Protocol 2 only)
 
 On boards with more than one ADC, **ADC** buttons choose which one the
@@ -40,7 +48,9 @@ reference.
 ## Send RX audio to radio
 
 A checkbox that routes the demodulated audio back out through the radio's
-own local audio jack, in addition to your computer's speakers.
+own local audio jack, in addition to your computer's speakers -- or
+instead of them, with Settings → Audio → Output device [**None (radio
+only)**](05-settings-audio.md#rx-audio-output-device).
 
 On a HermesLite2 running Protocol 1 with the **HL2+ Audio Codec** option
 below left off (the default), this has no effect -- that board's stock

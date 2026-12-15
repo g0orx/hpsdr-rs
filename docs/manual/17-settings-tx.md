@@ -173,8 +173,10 @@ dependency visible.
 the receive filter set in the main window. Untick it to give the TX
 filter its own edges:
 
-- **Low** (0-1000 Hz) and **High** (500-8000 Hz) -- the audio edges for
-  USB and DIGU, mirrored for LSB and DIGL. AM, DSB and FM use plus and
+- **Low** (0 Hz up to 100 Hz below High) and **High** (500-8000 Hz) --
+  the audio edges for USB and DIGU, mirrored for LSB and DIGL. A narrow
+  filter high in the audio passband, e.g. 2000-2100 Hz for a digital
+  mode, is fine; raise High first to take Low above it. AM, DSB and FM use plus and
   minus **High**. CW always uses the RX filter.
 
 The TX passband drawn on the spectrum follows it. TCI clients can read

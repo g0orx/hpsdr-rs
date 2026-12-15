@@ -58,7 +58,8 @@ boxes with **A>B**/**B>A**/**A<>B** buttons (same as the main window's own
 either VFO for the frequency keypad, which opens inside this window), with
 **CTUN**, **Record** and, while in CW mode, **CW Decode** (see
 [CW decoder](02-main-window.md#cw-decode)) in the row underneath, band
-and mode rows, **Filter width** and **Audio gain** sliders (with
+and mode rows, **Filter width** (and [**Low cut**](02-main-window.md#bands-and-modes)
+in SSB and digital modes) and **Audio gain** sliders (with
 [Mute, Pan](02-main-window.md#audio-gain) and
 [squelch](02-main-window.md#noiseagc-toggles) next to Audio gain), the
 NB/NR/SNB/ANF/APF (in CW)/BIN/AGC/AGC Gain (**Fixed Gain** with AGC
