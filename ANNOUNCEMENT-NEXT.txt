@@ -1,6 +1,6 @@
-Subject: hpsdr-rs vX.Y.Z released
+Subject: hpsdr-rs v0.18.1 released
 
-hpsdr-rs vX.Y.Z is now available.
+hpsdr-rs v0.18.1 is now available.
 
 General
 - RX 1, RX 2, ... buttons in every receiver window (RX 1 is the main
@@ -15,13 +15,29 @@ General
   ~/.config/hpsdr-rs/hpsdr-rs.log (the previous run's kept as
   hpsdr-rs.prev.log), as on Windows.
 
+Receive
+- WFM: broadcast FM, in stereo, for an RTL-SDR (or any receiver)
+  covering 88-108 MHz. Needs a sample rate of 192 kHz or more; a
+  STEREO/MONO indicator shows next to the mode buttons; de-emphasis
+  50 us or 75 us (the Americas) in Settings -> RX.
+
+Transmit
+- No power spike when Tune or Two Tone ends: TX Power now goes back
+  only once the radio has stopped transmitting. An external meter had
+  shown over 100 W for a moment after tuning at about 12 W. Thanks to
+  the user who reported it and sent their own fix.
+- Mic Gain goes up to +40 dB (it stopped at +6 dB), for quiet USB and
+  PC microphones, and its dB value is shown beside the slider.
+
 Audio
 - Each audio device is listed once in Settings -> Audio. On Linux a
   sound card could be listed a dozen times, and picking it could fall
   back to the system default. Thanks to the user who reported it.
+- Output device "None (radio only)": nothing plays on the computer,
+  for listening on the radio itself with Send RX audio to radio.
 
 Download (Linux, Raspberry Pi, Windows and macOS):
-  https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
+  https://github.com/g0orx/hpsdr-rs/releases/tag/v0.18.1
 Full release notes are on the same page.
 
 Home page: https://g0orx.github.io/hpsdr-rs/
