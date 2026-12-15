@@ -25,6 +25,8 @@ Receive
   sets both edges, as Thetis does.
 
 Transmit
+- Steadier transmit timing on Protocol 2, for TX audio that stuttered
+  from a Raspberry Pi 5. Thanks to the user who reported it.
 - No power spike when Tune or Two Tone ends: TX Power now goes back
   only once the radio has stopped transmitting. An external meter had
   shown over 100 W for a moment after tuning at about 12 W. Thanks to
