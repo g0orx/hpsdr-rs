@@ -948,7 +948,9 @@ fn low_cut_ui(ui: &mut egui::Ui, scroll_accum: &mut f32, spectrum: &SpectrumHand
          sets it too."
     ));
     let mut changed = false;
-    if scroll_slider_f64(ui, scroll_accum, &mut low_cut, 0.0..=1000.0, 10.0, " Hz") {
+    // Up to 100 Hz below the width (LOW_CUT_MIN_WIDTH_HZ).
+    let max = (width - spectrum::LOW_CUT_MIN_WIDTH_HZ).max(0.0);
+    if scroll_slider_f64(ui, scroll_accum, &mut low_cut, 0.0..=max, 10.0, " Hz") {
         spectrum.set_low_cut_hz(Some(low_cut));
         changed = true;
     }
@@ -2132,10 +2134,18 @@ fn tx_filter_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool
     });
     ui.add_enabled_ui(!filter.use_rx, |ui| {
         ui.horizontal(|ui| {
+            // Up to 100 Hz below High (it stopped at 1000 Hz). REAL
+            // REQUEST (2026-12-15): a narrow digital-mode TX filter,
+            // high up in the audio passband.
             ui.label("Low:");
-            ui.add(egui::DragValue::new(&mut filter.low_hz).range(0.0..=1000.0).speed(10.0).suffix(" Hz"));
+            ui.add(
+                egui::DragValue::new(&mut filter.low_hz)
+                    .range(0.0..=filter.high_hz - config::TX_FILTER_MIN_WIDTH_HZ)
+                    .speed(10.0)
+                    .suffix(" Hz"),
+            );
             ui.label("High:");
-            ui.add(egui::DragValue::new(&mut filter.high_hz).range(500.0..=8000.0).speed(10.0).suffix(" Hz"));
+            ui.add(egui::DragValue::new(&mut filter.high_hz).range(500.0..=config::TX_FILTER_MAX_HIGH_HZ).speed(10.0).suffix(" Hz"));
         });
         ui.weak(
             "Audio edges for USB and DIGU, mirrored for LSB and DIGL; AM, DSB and FM use +/- High. CW \
@@ -2143,7 +2153,7 @@ fn tx_filter_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool
         );
     });
     filter.low_hz = filter.low_hz.round();
-    filter.high_hz = filter.high_hz.round().max(filter.low_hz + 100.0);
+    filter.high_hz = filter.high_hz.round().max(filter.low_hz + config::TX_FILTER_MIN_WIDTH_HZ);
     if filter == connected.tx_filter {
         return false;
     }

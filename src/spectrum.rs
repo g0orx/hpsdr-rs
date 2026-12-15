@@ -487,15 +487,21 @@ pub fn default_low_cut_hz(mode: Mode, width_hz: f64) -> f64 {
     }
 }
 
+/// The narrowest a low cut leaves the filter (Hz): it goes up to this far
+/// below the width -- for a narrow digital-mode filter high in the audio
+/// passband (REAL REQUEST 2026-12-15; it stopped at 1000 Hz).
+pub const LOW_CUT_MIN_WIDTH_HZ: f64 = 100.0;
+
 /// passband_for with a low cut (Hz from the carrier, see has_low_cut):
-/// None for the mode's default. Kept at least 50 Hz inside the width.
+/// None for the mode's default. Kept at least LOW_CUT_MIN_WIDTH_HZ inside
+/// the width.
 /// REAL REQUEST (2026-12-15): TCI's rx_filter_band set only the far edge
 /// -- Thetis sets both, and ThetisLink expects it to.
 pub fn passband_with_low_cut(mode: Mode, width_hz: f64, low_cut_hz: Option<f64>) -> (f64, f64) {
     let width_hz = width_hz.max(50.0);
     let low_cut = low_cut_hz
         .unwrap_or_else(|| default_low_cut_hz(mode, width_hz))
-        .clamp(0.0, (width_hz - 50.0).max(0.0));
+        .clamp(0.0, (width_hz - LOW_CUT_MIN_WIDTH_HZ).max(0.0));
     match mode {
         Mode::Lsb => (-width_hz, -low_cut),
         Mode::Usb => (low_cut, width_hz),
@@ -3295,7 +3301,8 @@ mod squelch_tests {
         assert_eq!(passband_with_low_cut(Mode::Lsb, 2700.0, Some(300.0)), (-2700.0, -300.0));
         assert_eq!(passband_with_low_cut(Mode::Digu, 2800.0, Some(200.0)), (200.0, 2800.0));
         assert_eq!(passband_with_low_cut(Mode::Digl, 2800.0, Some(200.0)), (-2800.0, -200.0));
-        assert_eq!(passband_with_low_cut(Mode::Usb, 500.0, Some(1000.0)), (450.0, 500.0), "50 Hz inside");
+        assert_eq!(passband_with_low_cut(Mode::Usb, 500.0, Some(1000.0)), (400.0, 500.0), "100 Hz inside");
+        assert_eq!(passband_with_low_cut(Mode::Digu, 3000.0, Some(2000.0)), (2000.0, 3000.0), "above 1000 Hz");
         assert_eq!(passband_with_low_cut(Mode::Am, 3000.0, Some(300.0)), (-3000.0, 3000.0), "no low cut");
         assert_eq!(tx_passband_for(Mode::Usb, 2700.0, Some(300.0), None), (300.0, 2700.0), "TX follows it");
         assert_eq!(passband_for(Mode::Lsb, 2700.0), (-2700.0, -150.0));
