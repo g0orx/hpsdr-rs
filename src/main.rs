@@ -21950,7 +21950,8 @@ Environment variables:
   HPSDR_LOG=debug           Messages from the libraries hpsdr-rs uses, at a
                             level (error, warn, info, debug, trace), or for
                             one library, e.g. HPSDR_LOG=eframe=trace.
-  HPSDR_TXEND_TRACE=1       Timings for the end of each transmission.
+  HPSDR_TXEND_TRACE=1       Transmit timings: the end of each transmission,
+                            and (Protocol 2) a 'tx timing' line a second.
 
 Started from the menu, messages go to a log file: on Linux
 ~/.config/hpsdr-rs/hpsdr-rs.log, on Windows %APPDATA%\\hpsdr-rs\\hpsdr-rs.log.

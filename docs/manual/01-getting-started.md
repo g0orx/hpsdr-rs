@@ -87,7 +87,7 @@ PowerShell before `hpsdr-rs`:
 | `WGPU_BACKEND` | The graphics API: `vulkan`, `gl`, `dx12` or `metal`. |
 | `HPSDR_PRESENT_MODE` | How frames reach the screen: `novsync` (the default on Linux), `vsync` (elsewhere), `fifo`, `mailbox` or `immediate`. |
 | `HPSDR_LOG` | Messages from the libraries hpsdr-rs uses, at `error`, `warn`, `info`, `debug` or `trace`, or for one library, e.g. `HPSDR_LOG=eframe=trace`. |
-| `HPSDR_TXEND_TRACE=1` | Timings for the end of each transmission, for finding a problem there. |
+| `HPSDR_TXEND_TRACE=1` | Transmit timings, for finding a problem there: the end of each transmission, and on Protocol 2 a `tx timing` line every second (packets sent, late sends, and whether the radio ran short). |
 
 These are mostly for tracking down a problem; normally none are needed.
 

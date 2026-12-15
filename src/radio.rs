@@ -9898,7 +9898,7 @@ fn p2_tx_iq_loop(
             let status = P2_STATUS_PACKETS.swap(0, Ordering::Relaxed);
             let under = P2_TX_FIFO_UNDERRUNS.swap(0, Ordering::Relaxed);
             let over = P2_TX_FIFO_OVERRUNS.swap(0, Ordering::Relaxed);
-            eprintln!(
+            let line = format!(
                 "tx timing: {packets_this_window} IQ packets in {:.3} s ({} queued), {late_this_window} sent late \
                  (worst {:.1} ms, {restarts_this_window} past {} ms); radio: TX FIFO underrun in {under}, \
                  overrun in {over} of {status} status packets",
@@ -9907,6 +9907,15 @@ fn p2_tx_iq_loop(
                 worst_lag.as_secs_f64() * 1000.0,
                 TX_PACING_MAX_LAG.as_millis(),
             );
+            // Only when something went wrong (the radio ran short or
+            // over, or a send was too late to catch up), so the log file
+            // isn't filled a line a second on every transmission; every
+            // second with HPSDR_TXEND_TRACE.
+            if under > 0 || over > 0 || restarts_this_window > 0 {
+                eprintln!("{line}");
+            } else {
+                tx_end_trace(|| line);
+            }
             starve_window_start = Instant::now();
             starved_packets_this_window = 0;
             packets_this_window = 0;
