@@ -467,16 +467,42 @@ fn agc_top_for_threshold(thresh_db: f64, passband_hz: f64, pixels_wide: f64, sam
 /// via RXASetPassband, so these numbers are a design choice, tuned to
 /// match roughly what other ham SDR software defaults to.
 pub fn passband_for(mode: Mode, width_hz: f64) -> (f64, f64) {
+    passband_with_low_cut(mode, width_hz, None)
+}
+
+/// The modes whose filter has a low cut of its own (the edge nearest the
+/// carrier): the sidebands. AM, FM and DSB are symmetric about the
+/// carrier, CW is centred on the pitch.
+pub fn has_low_cut(mode: Mode) -> bool {
+    matches!(mode, Mode::Lsb | Mode::Usb | Mode::Digl | Mode::Digu)
+}
+
+/// The low cut when none is set (DemodParams::low_cut_hz None): 150 Hz
+/// for SSB (less for a very narrow filter), 0 for digital modes (real
+/// request: the QO-100 high-speed modem uses the whole audio passband).
+pub fn default_low_cut_hz(mode: Mode, width_hz: f64) -> f64 {
+    match mode {
+        Mode::Lsb | Mode::Usb => 150.0_f64.min(width_hz.max(50.0) * 0.1),
+        _ => 0.0,
+    }
+}
+
+/// passband_for with a low cut (Hz from the carrier, see has_low_cut):
+/// None for the mode's default. Kept at least 50 Hz inside the width.
+/// REAL REQUEST (2026-12-15): TCI's rx_filter_band set only the far edge
+/// -- Thetis sets both, and ThetisLink expects it to.
+pub fn passband_with_low_cut(mode: Mode, width_hz: f64, low_cut_hz: Option<f64>) -> (f64, f64) {
     let width_hz = width_hz.max(50.0);
-    let low_cut = 150.0_f64.min(width_hz * 0.1);
+    let low_cut = low_cut_hz
+        .unwrap_or_else(|| default_low_cut_hz(mode, width_hz))
+        .clamp(0.0, (width_hz - 50.0).max(0.0));
     match mode {
         Mode::Lsb => (-width_hz, -low_cut),
         Mode::Usb => (low_cut, width_hz),
-        // Digital modes start at 0 Hz (real request: the QO-100
-        // high-speed modem uses the whole audio passband) -- RX, TX and
-        // the passband shading alike, since they all come from here.
-        Mode::Digl => (-width_hz, 0.0),
-        Mode::Digu => (0.0, width_hz),
+        // RX, TX and the passband shading alike, since they all come
+        // from here.
+        Mode::Digl => (-width_hz, -low_cut),
+        Mode::Digu => (low_cut, width_hz),
         Mode::Dsb | Mode::Am | Mode::Sam | Mode::Drm | Mode::Spec | Mode::Fmn => {
             (-width_hz, width_hz)
         }
@@ -504,8 +530,8 @@ pub const WFM_HALF_CHANNEL_HZ: f64 = 100_000.0;
 /// DIGL, and +/-high for AM, SAM, DSB, FM and DRM (both sidebands; low
 /// cut only matters with one). CW keeps the RX filter's: its carrier is
 /// generated, not filtered, so there's nothing to shape.
-pub fn tx_passband_for(mode: Mode, width_hz: f64, filter: Option<(f64, f64)>) -> (f64, f64) {
-    let Some((low, high)) = filter else { return passband_for(mode, width_hz) };
+pub fn tx_passband_for(mode: Mode, width_hz: f64, low_cut_hz: Option<f64>, filter: Option<(f64, f64)>) -> (f64, f64) {
+    let Some((low, high)) = filter else { return passband_with_low_cut(mode, width_hz, low_cut_hz) };
     let high = high.max(low + 50.0);
     match mode {
         Mode::Usb | Mode::Digu | Mode::Spec => (low, high),
@@ -842,6 +868,10 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
 pub struct DemodParams {
     pub mode: Mode,
     pub width_hz: f64,
+    /// The filter's low cut, Hz from the carrier, for the modes that have
+    /// one (has_low_cut); None for the mode's default (default_low_cut_hz).
+    /// Remembered per mode in main.rs, as the width is.
+    pub low_cut_hz: Option<f64>,
     pub gain: f32,
     /// The main window's Mute: the speakers get silence, while Record
     /// and every other tap (TCI, the waveform, the CW decoder) carry on.
@@ -1017,12 +1047,20 @@ pub struct DemodParams {
     pub rf_gain_offset_db: f64,
 }
 
+impl DemodParams {
+    /// This receiver's filter edges, Hz from the carrier.
+    pub fn passband(&self) -> (f64, f64) {
+        passband_with_low_cut(self.mode, self.width_hz, self.low_cut_hz)
+    }
+}
+
 impl Default for DemodParams {
     fn default() -> Self {
         let mode = Mode::Usb;
         Self {
             mode,
             width_hz: default_width_hz(mode),
+            low_cut_hz: None,
             // WDSP's RXA output is much hotter than typical audio-app
             // expectations (e.g. WSJT-X) -- starting well below unity.
             gain: 0.3,
@@ -2406,7 +2444,7 @@ fn run(
         if let Some(s) = &spectrum {
             if params.agc_auto && !mox_now && params.agc != Agc::Off {
                 if let Some(floor_db) = noise_floor.update(s, analyzer_fps as f32) {
-                    let (lo, hi) = passband_for(params.mode, params.width_hz);
+                    let (lo, hi) = params.passband();
                     let top = agc_top_for_threshold(
                         floor_db as f64 + agc_auto_offset_db(),
                         hi - lo,
@@ -2502,7 +2540,7 @@ fn run(
             rx_silence_left -= n;
         }
 
-        let passband = passband_for(params.mode, params.width_hz);
+        let passband = params.passband();
         let audio = analyzer.demod(&chunk, params, passband);
         if trace_left > 0 {
             let silenced = silence_before.min(chunk.len());
@@ -2978,6 +3016,20 @@ impl SpectrumHandle {
         p.mode = mode;
     }
 
+    /// See DemodParams::low_cut_hz.
+    pub fn low_cut_hz(&self) -> Option<f64> {
+        self.demod_params.lock().unwrap().low_cut_hz
+    }
+
+    pub fn set_low_cut_hz(&self, low_cut_hz: Option<f64>) {
+        self.demod_params.lock().unwrap().low_cut_hz = low_cut_hz;
+    }
+
+    /// This receiver's filter edges (DemodParams::passband).
+    pub fn passband(&self) -> (f64, f64) {
+        self.demod_params.lock().unwrap().passband()
+    }
+
     pub fn set_width_hz(&self, width_hz: f64) {
         let mut p = self.demod_params.lock().unwrap();
         p.width_hz = width_hz;
@@ -3209,14 +3261,14 @@ mod squelch_tests {
     #[test]
     fn tx_filter_is_placed_for_the_mode() {
         let f = Some((200.0, 2600.0));
-        assert_eq!(tx_passband_for(Mode::Usb, 2700.0, None), passband_for(Mode::Usb, 2700.0), "follows RX");
-        assert_eq!(tx_passband_for(Mode::Usb, 2700.0, f), (200.0, 2600.0));
-        assert_eq!(tx_passband_for(Mode::Digu, 2700.0, f), (200.0, 2600.0));
-        assert_eq!(tx_passband_for(Mode::Lsb, 2700.0, f), (-2600.0, -200.0));
-        assert_eq!(tx_passband_for(Mode::Digl, 2700.0, f), (-2600.0, -200.0));
-        assert_eq!(tx_passband_for(Mode::Am, 2700.0, f), (-2600.0, 2600.0));
-        assert_eq!(tx_passband_for(Mode::Fmn, 2700.0, f), (-2600.0, 2600.0));
-        assert_eq!(tx_passband_for(Mode::Cwu, 500.0, f), passband_for(Mode::Cwu, 500.0), "CW keeps RX's");
+        assert_eq!(tx_passband_for(Mode::Usb, 2700.0, None, None), passband_for(Mode::Usb, 2700.0), "follows RX");
+        assert_eq!(tx_passband_for(Mode::Usb, 2700.0, None, f), (200.0, 2600.0));
+        assert_eq!(tx_passband_for(Mode::Digu, 2700.0, None, f), (200.0, 2600.0));
+        assert_eq!(tx_passband_for(Mode::Lsb, 2700.0, None, f), (-2600.0, -200.0));
+        assert_eq!(tx_passband_for(Mode::Digl, 2700.0, None, f), (-2600.0, -200.0));
+        assert_eq!(tx_passband_for(Mode::Am, 2700.0, None, f), (-2600.0, 2600.0));
+        assert_eq!(tx_passband_for(Mode::Fmn, 2700.0, None, f), (-2600.0, 2600.0));
+        assert_eq!(tx_passband_for(Mode::Cwu, 500.0, None, f), passband_for(Mode::Cwu, 500.0), "CW keeps RX's");
     }
 
     #[test]
@@ -3238,6 +3290,14 @@ mod squelch_tests {
         assert_eq!(passband_for(Mode::Digl, 2800.0), (-2800.0, 0.0));
         // SSB keeps its 150 Hz low cut.
         assert_eq!(passband_for(Mode::Usb, 2700.0), (150.0, 2700.0));
+        // A low cut of its own (TCI's rx_filter_band, the Low cut control).
+        assert_eq!(passband_with_low_cut(Mode::Usb, 2700.0, Some(300.0)), (300.0, 2700.0));
+        assert_eq!(passband_with_low_cut(Mode::Lsb, 2700.0, Some(300.0)), (-2700.0, -300.0));
+        assert_eq!(passband_with_low_cut(Mode::Digu, 2800.0, Some(200.0)), (200.0, 2800.0));
+        assert_eq!(passband_with_low_cut(Mode::Digl, 2800.0, Some(200.0)), (-2800.0, -200.0));
+        assert_eq!(passband_with_low_cut(Mode::Usb, 500.0, Some(1000.0)), (450.0, 500.0), "50 Hz inside");
+        assert_eq!(passband_with_low_cut(Mode::Am, 3000.0, Some(300.0)), (-3000.0, 3000.0), "no low cut");
+        assert_eq!(tx_passband_for(Mode::Usb, 2700.0, Some(300.0), None), (300.0, 2700.0), "TX follows it");
         assert_eq!(passband_for(Mode::Lsb, 2700.0), (-2700.0, -150.0));
     }
 

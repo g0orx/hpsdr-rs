@@ -413,6 +413,11 @@ pub struct Config {
     /// map didn't exist at all.
     #[serde(default)]
     pub width_memory: std::collections::HashMap<String, f64>,
+    /// The RX filter's low cut per mode, Hz, keyed by Mode::label() (a
+    /// mode with none uses its default) -- see main.rs's
+    /// track_low_cut_per_mode.
+    #[serde(default)]
+    pub low_cut_memory: std::collections::HashMap<String, f64>,
     /// Last AF Gain used per mode, keyed by Mode::label() -- see main.rs's
     /// track_gain_per_mode.
     #[serde(default)]
@@ -855,6 +860,9 @@ pub struct ExtraReceiverConfig {
     /// receiver instead of shared across the session.
     #[serde(default)]
     pub width_memory: std::collections::HashMap<String, f64>,
+    /// See Config::low_cut_memory.
+    #[serde(default)]
+    pub low_cut_memory: std::collections::HashMap<String, f64>,
     /// See Config::gain_memory.
     #[serde(default)]
     pub gain_memory: std::collections::HashMap<String, f32>,
