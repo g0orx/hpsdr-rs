@@ -804,6 +804,12 @@ impl Default for TxFilter {
     }
 }
 
+/// The narrowest TX filter (Settings -> TX -> TX Filter, TCI's
+/// tx_filter_band_ex): Low goes up to this far below High.
+pub const TX_FILTER_MIN_WIDTH_HZ: f64 = 100.0;
+/// The TX filter's highest High edge.
+pub const TX_FILTER_MAX_HIGH_HZ: f64 = 8000.0;
+
 impl TxFilter {
     /// The edges for tx::TxParams::filter, or None to follow RX.
     pub fn edges(&self) -> Option<(f64, f64)> {
@@ -824,8 +830,10 @@ impl TxFilter {
             (low, high)
         };
         self.use_rx = false;
-        self.low_hz = low.round().clamp(0.0, 1000.0);
-        self.high_hz = high.round().clamp(500.0, 8000.0).max(self.low_hz + 100.0);
+        // Low up to TX_FILTER_MIN_WIDTH_HZ below High's top (it stopped
+        // at 1000 Hz); High moves up to keep them that far apart.
+        self.low_hz = low.round().clamp(0.0, TX_FILTER_MAX_HIGH_HZ - TX_FILTER_MIN_WIDTH_HZ);
+        self.high_hz = high.round().clamp(500.0, TX_FILTER_MAX_HIGH_HZ).max(self.low_hz + TX_FILTER_MIN_WIDTH_HZ);
     }
 }
 
@@ -1248,6 +1256,8 @@ mod tests {
         assert_eq!(set(-4000.0, 3500.0), Some((150.0, 4000.0)), "AM: High only, Low kept");
         assert_eq!(set(0.0, 20_000.0), Some((0.0, 8000.0)), "kept to the range");
         assert_eq!(set(900.0, 950.0), Some((900.0, 1000.0)), "100 Hz apart");
+        assert_eq!(set(2000.0, 2100.0), Some((2000.0, 2100.0)), "Low above 1000 Hz (digital modes)");
+        assert_eq!(set(9000.0, 9500.0), Some((7900.0, 8000.0)), "kept to the range");
     }
 
     /// A named setup survives a save and load, and a config written before
