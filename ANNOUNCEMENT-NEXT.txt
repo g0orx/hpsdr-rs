@@ -2,6 +2,10 @@ Subject: hpsdr-rs v0.18.1 released
 
 hpsdr-rs v0.18.1 is now available.
 
+Thank you to everyone who has helped test hpsdr-rs and sent feedback:
+reports, logs, recordings and requests, and checking the fixes on your
+own radios. Most of what's in this release started there.
+
 General
 - RX 1, RX 2, ... buttons in every receiver window (RX 1 is the main
   window) bring that window to the front, for when one is lost behind
@@ -26,18 +30,17 @@ Receive
 
 Transmit
 - Steadier transmit timing on Protocol 2, for TX audio that stuttered
-  from a Raspberry Pi 5. Thanks to the user who reported it.
+  from a Raspberry Pi 5.
 - No power spike when Tune or Two Tone ends: TX Power now goes back
   only once the radio has stopped transmitting. An external meter had
-  shown over 100 W for a moment after tuning at about 12 W. Thanks to
-  the user who reported it and sent their own fix.
+  shown over 100 W for a moment after tuning at about 12 W.
 - Mic Gain goes up to +40 dB (it stopped at +6 dB), for quiet USB and
   PC microphones, and its dB value is shown beside the slider.
 
 Audio
 - Each audio device is listed once in Settings -> Audio. On Linux a
   sound card could be listed a dozen times, and picking it could fall
-  back to the system default. Thanks to the user who reported it.
+  back to the system default.
 - Output device "None (radio only)": nothing plays on the computer,
   for listening on the radio itself with Send RX audio to radio.
 
