@@ -2466,6 +2466,14 @@ const VFO_STEPS_HZ: [u32; 18] = [
 /// A mode's VFO step the first time it's used: FM tunes by channel, so it
 /// starts at 5 kHz; other modes keep the step already in use.
 const FM_FIRST_VFO_STEP_HZ: u32 = 5_000;
+
+/// Mic Gain's range, dB (slider, MIDI and controller knobs). The floor
+/// matches AF Gain's. REAL REPORT (2026-12-15): a USB microphone, its
+/// system input level at the 153% maximum, whistled to only 2-3 W SSB --
+/// the old +6 dB ceiling (the original 2.0 linear max) left it ~20 dB
+/// short. Thetis goes to +70 dB, piHPSDR +50; +40 covers quiet PC
+/// microphones without making the slider too coarse.
+const MIC_GAIN_DB_RANGE: (f32, f32) = (-60.0, 40.0);
 /// WFM's first step: broadcast FM is on a 100 kHz raster (200 kHz in the
 /// Americas, two steps).
 const WFM_FIRST_VFO_STEP_HZ: u32 = 100_000;
@@ -3002,7 +3010,8 @@ fn apply_midi_binding(
         }
         MidiAction::MicGain => {
             if connected.tx_enabled && connected.tx_handle.is_some() {
-                let db = midi_knob_range(ev.value, -60.0, 6.0);
+                let (lo, hi) = MIC_GAIN_DB_RANGE;
+                let db = midi_knob_range(ev.value, lo as f64, hi as f64);
                 let gain = 10f32.powf(db as f32 / 20.0);
                 connected.mic_gain = gain;
                 if let Some(tx) = &connected.tx_handle {
@@ -3128,7 +3137,7 @@ fn midi_knob_value(connected: &ConnectedState, action: MidiAction) -> Option<u8>
             if !(connected.tx_enabled && connected.tx_handle.is_some()) {
                 return None;
             }
-            scale(db(connected.mic_gain), -60.0, 6.0)
+            scale(db(connected.mic_gain), MIC_GAIN_DB_RANGE.0 as f64, MIC_GAIN_DB_RANGE.1 as f64)
         }
         MidiAction::RfAttenuation => {
             let v = connected.session.rx_attenuation.load(Ordering::Relaxed) as f64;
@@ -3184,7 +3193,7 @@ fn knob_value_text(connected: &ConnectedState, action: MidiAction) -> Option<Str
         }
         MidiAction::MicGain => {
             let d = db(connected.mic_gain);
-            format!("{:.0}% ({d:.1} dB)", gain_percent(d, -60.0, 6.0))
+            format!("{:.0}% ({d:.1} dB)", gain_percent(d, MIC_GAIN_DB_RANGE.0 as f64, MIC_GAIN_DB_RANGE.1 as f64))
         }
         MidiAction::RfAttenuation => {
             let v = connected.session.rx_attenuation.load(Ordering::Relaxed) as i32;
@@ -4623,9 +4632,21 @@ fn set_theme_choice(choice: config::ThemeChoice) {
 
 /// An audio picker's closed label: the saved device, marked when it isn't
 /// in the device list (the list is empty only before the first scan).
+/// The main receiver's Output device "None": no sound card at all, for
+/// listening on the radio's own speaker or headphones (Send RX audio to
+/// radio). Saved as this name in audio_output_device. REAL REQUEST
+/// (2026-12-15): send audio only to the radio, not the local sound card.
+const NO_AUDIO_OUTPUT: &str = "None (radio only)";
+
+/// Output device set to NO_AUDIO_OUTPUT.
+fn audio_output_off(device: Option<&str>) -> bool {
+    device == Some(NO_AUDIO_OUTPUT)
+}
+
 fn picker_label(saved: Option<&str>, devices: &[String]) -> String {
     match saved {
         None => "(System Default)".to_string(),
+        Some(NO_AUDIO_OUTPUT) => NO_AUDIO_OUTPUT.to_string(),
         Some(name) if !devices.is_empty() && !devices.iter().any(|d| d == name) => {
             format!("{name} (not found)")
         }
@@ -5328,7 +5349,9 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
             );
             let audio_output_device = cfg.audio_output_device.clone();
             let sidetone_tone = Arc::new(audio::SidetoneTone::default());
-            let audio_output =
+            let audio_output = if audio_output_off(audio_output_device.as_deref()) {
+                None
+            } else {
                 match AudioOutput::start(
                     Arc::clone(&spectrum.audio_out),
                     audio_output_device.as_deref(),
@@ -5339,7 +5362,8 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                         eprintln!("audio output unavailable: {e}");
                         None
                     }
-                };
+                }
+            };
             let rigctl_addr =
                 cfg.rigctl_addr.clone().unwrap_or_else(|| rigctl::DEFAULT_ADDR.to_string());
             let tci_addr =
@@ -8496,15 +8520,14 @@ impl eframe::App for HpsdrApp {
                                     ui.label("Mic gain:");
                                     let mut mic_gain = connected.mic_gain;
                                     // Displayed/dragged in dB (see
-                                    // scroll_slider_f32_db's doc comment) --
-                                    // +6dB ceiling matches the old 2.0 linear
-                                    // max, -60dB floor matches Audio gain's own.
-                                    if scroll_slider_f32_percent(
+                                    // scroll_slider_f32_db's doc comment); range:
+                                    // MIC_GAIN_DB_RANGE.
+                                    if scroll_slider_f32_percent_db_beside(
                                         ui,
                                         &mut connected.slider_scroll_accum,
                                         &mut mic_gain,
-                                        -60.0,
-                                        6.0,
+                                        MIC_GAIN_DB_RANGE.0,
+                                        MIC_GAIN_DB_RANGE.1,
                                         1.0,
                                     ) {
                                         connected.mic_gain = mic_gain;
@@ -12399,6 +12422,22 @@ impl eframe::App for HpsdrApp {
                                                         settings_changed = true;
                                                     }
                                                 }
+                                                let off = audio_output_off(connected.audio_output_device.as_deref());
+                                                if ui
+                                                    .selectable_label(off, NO_AUDIO_OUTPUT)
+                                                    .on_hover_text(
+                                                        "Nothing plays on this computer: listen on the radio's \
+                                                         own speaker or headphones (Settings \u{2192} RX \u{2192} \
+                                                         Send RX audio to radio). Recording and TCI audio \
+                                                         carry on.",
+                                                    )
+                                                    .clicked()
+                                                    && !off
+                                                {
+                                                    connected.audio_output_device = Some(NO_AUDIO_OUTPUT.to_string());
+                                                    connected.audio_output = None;
+                                                    settings_changed = true;
+                                                }
                                             })
                                             .response
                                             .on_hover_text(
@@ -12407,12 +12446,24 @@ impl eframe::App for HpsdrApp {
                                                  like WSJT-X instead of/alongside real speakers.",
                                             );
                                     });
-                                    audio_device_status(
-                                        ui,
-                                        connected.audio_output_device.as_deref(),
-                                        connected.audio_output.as_ref().map(|o| (o.device(), o.fell_back())),
-                                        true,
-                                    );
+                                    if audio_output_off(connected.audio_output_device.as_deref()) {
+                                        if connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed) {
+                                            ui.weak("RX audio plays only on the radio.");
+                                        } else {
+                                            ui.colored_label(
+                                                ui.visuals().warn_fg_color,
+                                                "No RX audio anywhere: turn on Settings \u{2192} RX \u{2192} \
+                                                 Send RX audio to radio to hear it on the radio.",
+                                            );
+                                        }
+                                    } else {
+                                        audio_device_status(
+                                            ui,
+                                            connected.audio_output_device.as_deref(),
+                                            connected.audio_output.as_ref().map(|o| (o.device(), o.fell_back())),
+                                            true,
+                                        );
+                                    }
                                     if audio::sound_server_unreachable() {
                                         ui.colored_label(
                                             ui.visuals().warn_fg_color,
@@ -18233,6 +18284,24 @@ fn scroll_slider_f32_percent(
     scroll_slider_gain(ui, scroll_accum, gain, min_db, max_db, step_db, true)
 }
 
+/// scroll_slider_f32_percent with the dB written beside the slider
+/// instead of in a hover popup. REAL REPORT (2026-12-15): Mic Gain's dB
+/// popup covered the Mic level readout, the one thing you watch while
+/// setting it.
+fn scroll_slider_f32_percent_db_beside(
+    ui: &mut egui::Ui,
+    scroll_accum: &mut f32,
+    gain: &mut f32,
+    min_db: f32,
+    max_db: f32,
+    step_db: f32,
+) -> bool {
+    let changed = scroll_slider_gain_inner(ui, scroll_accum, gain, min_db, max_db, step_db, true, false);
+    let db = if *gain > 0.0 { 20.0 * gain.log10() } else { min_db };
+    ui.weak(format!("{db:+.0} dB"));
+    changed
+}
+
 /// Where `db` sits in `min_db..=max_db`, 0-100%.
 fn gain_percent(db: f64, min_db: f64, max_db: f64) -> f64 {
     ((db - min_db) / (max_db - min_db) * 100.0).clamp(0.0, 100.0)
@@ -18247,20 +18316,35 @@ fn scroll_slider_gain(
     step_db: f32,
     percent: bool,
 ) -> bool {
+    scroll_slider_gain_inner(ui, scroll_accum, gain, min_db, max_db, step_db, percent, true)
+}
+
+/// `hover_db`: a percent slider shows its dB in a hover popup.
+#[allow(clippy::too_many_arguments)]
+fn scroll_slider_gain_inner(
+    ui: &mut egui::Ui,
+    scroll_accum: &mut f32,
+    gain: &mut f32,
+    min_db: f32,
+    max_db: f32,
+    step_db: f32,
+    percent: bool,
+    hover_db: bool,
+) -> bool {
     let mut db = if *gain > 0.0 { 20.0 * gain.log10() } else { min_db };
     let shown_db = db;
     let slider = egui::Slider::new(&mut db, min_db..=max_db);
     let resp = if percent {
         let (lo, hi) = (min_db as f64, max_db as f64);
-        ui.add(
+        let resp = ui.add(
             slider
                 .custom_formatter(move |v, _| format!("{:.0}%", gain_percent(v, lo, hi)))
                 .custom_parser(move |t| {
                     let p: f64 = t.trim().trim_end_matches('%').trim().parse().ok()?;
                     Some(lo + p.clamp(0.0, 100.0) / 100.0 * (hi - lo))
                 }),
-        )
-        .on_hover_text(format!("{shown_db:.0} dB"))
+        );
+        if hover_db { resp.on_hover_text(format!("{shown_db:.0} dB")) } else { resp }
     } else {
         ui.add(slider.suffix(" dB"))
     };
@@ -21117,15 +21201,19 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
     spectrum.set_binaural(agc_params.binaural);
     spectrum.set_audio_pan(agc_params.audio_pan);
 
-    connected.audio_output = match AudioOutput::start(
-        Arc::clone(&spectrum.audio_out),
-        connected.audio_output_device.as_deref(),
-        Some(Arc::clone(&connected.cw_sidetone.tone)),
-    ) {
-        Ok(a) => Some(a),
-        Err(e) => {
-            eprintln!("audio output unavailable after sample rate change: {e}");
-            None
+    connected.audio_output = if audio_output_off(connected.audio_output_device.as_deref()) {
+        None
+    } else {
+        match AudioOutput::start(
+            Arc::clone(&spectrum.audio_out),
+            connected.audio_output_device.as_deref(),
+            Some(Arc::clone(&connected.cw_sidetone.tone)),
+        ) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                eprintln!("audio output unavailable after sample rate change: {e}");
+                None
+            }
         }
     };
     if let Some(s) = &connected.rigctl_server {
