@@ -5514,6 +5514,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 .store(cfg.mic_bias_enabled.unwrap_or(false), Ordering::Relaxed);
             session.mic_ptt_on_tip.store(cfg.mic_ptt_on_tip.unwrap_or(false), Ordering::Relaxed);
             radio::MIC_BOOST.store(cfg.mic_boost.unwrap_or(false), Ordering::Relaxed);
+            radio::MIC_XLR.store(cfg.mic_xlr.unwrap_or(false), Ordering::Relaxed);
             let spectrum = SpectrumHandle::start(
                 0,
                 Arc::clone(&session.iq_buffers[0]),
@@ -14494,6 +14495,25 @@ impl eframe::App for HpsdrApp {
                                         }
                                     }
 
+                                    if radio::has_mic_xlr(connected.device.board) {
+                                        let mut xlr = radio::MIC_XLR.load(Ordering::Relaxed);
+                                        ui.horizontal(|ui| {
+                                            ui.label("Radio mic input:");
+                                            for (value, label) in [(false, "3.5 mm"), (true, "XLR")] {
+                                                if ui.selectable_label(xlr == value, label).clicked() && xlr != value {
+                                                    xlr = value;
+                                                    radio::MIC_XLR.store(xlr, Ordering::Relaxed);
+                                                    settings_changed = true;
+                                                }
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_text(
+                                            "Which of the G2's mic sockets it uses: the 3.5 mm jack, or the \
+                                             XLR socket. Used when TX input is the radio's mic.",
+                                        );
+                                    }
+
                                     ui.add_space(8.0);
                                     ui.horizontal(|ui| {
                                         ui.label("FM deviation:");
@@ -16177,6 +16197,7 @@ impl eframe::App for HpsdrApp {
                             connected.session.mic_ptt_on_tip.load(std::sync::atomic::Ordering::Relaxed),
                         ),
                         mic_boost: Some(radio::MIC_BOOST.load(std::sync::atomic::Ordering::Relaxed)),
+                        mic_xlr: Some(radio::MIC_XLR.load(std::sync::atomic::Ordering::Relaxed)),
                         window_geometry: self.main_window_geometry,
                         ctun: Some(connected.ctun),
                         ctun_frequency_hz: Some(connected.ctun_frequency_hz),
