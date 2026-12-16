@@ -6,6 +6,10 @@ Thank you to everyone who has helped test hpsdr-rs and sent feedback:
 reports, logs, recordings and requests, and checking the fixes on your
 own radios. Most of what's in this release started there.
 
+Transmit
+- ANAN G2: the XLR mic input can be chosen in Settings -> TX (Radio
+  mic input: 3.5 mm / XLR).
+
 MIDI
 - A MIDI wheel bound to VFO Tune or VFO B Tune now moves by the VFO
   step, as the mouse wheel does, instead of a fixed 10 Hz. Its
