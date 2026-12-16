@@ -879,8 +879,11 @@ pub struct DemodParams {
     /// Remembered per mode in main.rs, as the width is.
     pub low_cut_hz: Option<f64>,
     pub gain: f32,
-    /// The main window's Mute: the speakers get silence, while Record
-    /// and every other tap (TCI, the waveform, the CW decoder) carry on.
+    /// The main window's Mute: the speakers get silence -- the sound card,
+    /// and the radio's own audio output when RX audio is sent to it
+    /// (REAL REQUEST: with output None, radio only, Mute did nothing) --
+    /// while Record and every other tap (TCI, the waveform, the CW
+    /// decoder) carry on.
     pub muted: bool,
     pub agc: Agc,
     // Units assumed (not confirmed against your reference): attack/decay/
@@ -1131,6 +1134,103 @@ impl Default for DemodParams {
 // between what's on screen and what's heard, rather than self-
 // correcting. A small cap bounds worst-case audio delay directly.
 const AUDIO_BUFFER_CAPACITY: usize = 14_400;
+
+/// Audio for the radio's own audio output: (left, right) pairs at 48 kHz,
+/// as the speakers get them -- Audio Pan and binaural included (REAL
+/// REPORT: Pan did nothing there while this was mono). Both P1 and P2
+/// carry a left and a right sample.
+pub type RadioAudioQueue = Arc<Mutex<VecDeque<(f32, f32)>>>;
+
+/// Extra receivers' audio for the radio's own audio output (REAL
+/// REQUEST): the radio takes one stream, RadioSession::rx_audio_to_radio,
+/// which the main receiver fills; it mixes in the audio of each extra
+/// receiver whose "Send audio to radio" is on. Each extra receiver fills
+/// its own queue as the main one does (its own Audio Gain, Mute and
+/// lowpass), at the same 48 kHz from the same radio clock, but on its own
+/// thread, so a little is kept in hand (RADIO_MIX_PRIME) to ride over the
+/// two threads' chunks arriving at different moments, and anything beyond
+/// RADIO_MIX_MAX is dropped so it can't fall behind. Shared through
+/// RadioSession::radio_audio_mix.
+#[derive(Default)]
+pub struct RadioAudioMix {
+    sources: Mutex<Vec<RadioAudioSource>>,
+}
+
+struct RadioAudioSource {
+    id: usize,
+    queue: RadioAudioQueue,
+    enabled: Arc<AtomicBool>,
+    /// Holding RADIO_MIX_PRIME and playing; cleared when it runs dry or
+    /// is switched off, so it fills up again before playing.
+    primed: bool,
+}
+
+/// 50 ms at 48 kHz.
+const RADIO_MIX_PRIME: usize = 2_400;
+/// 150 ms: more than this queued is trimmed back to RADIO_MIX_PRIME.
+const RADIO_MIX_MAX: usize = 7_200;
+
+/// Takes an extra receiver out of RadioAudioMix when it closes.
+pub struct RadioAudioMixEntry {
+    mix: Arc<RadioAudioMix>,
+    id: usize,
+}
+
+impl Drop for RadioAudioMixEntry {
+    fn drop(&mut self) {
+        self.mix.sources.lock().unwrap().retain(|s| s.id != self.id);
+    }
+}
+
+impl RadioAudioMix {
+    /// Adds receiver `id`'s queue, mixed in while `enabled`; it stays in
+    /// until the returned entry is dropped.
+    pub fn add(self: &Arc<Self>, id: usize, queue: RadioAudioQueue, enabled: Arc<AtomicBool>) -> RadioAudioMixEntry {
+        let mut sources = self.sources.lock().unwrap();
+        sources.retain(|s| s.id != id);
+        sources.push(RadioAudioSource { id, queue, enabled, primed: false });
+        RadioAudioMixEntry { mix: Arc::clone(self), id }
+    }
+
+    /// Adds the next `out.len()` samples of every playing source into
+    /// `out`, clamped.
+    fn mix_into(&self, out: &mut [(f32, f32)]) {
+        let mut sources = self.sources.lock().unwrap();
+        if sources.is_empty() {
+            return;
+        }
+        for src in sources.iter_mut() {
+            if !src.enabled.load(Ordering::Relaxed) {
+                src.primed = false;
+                continue;
+            }
+            let mut q = src.queue.lock().unwrap();
+            if !src.primed && q.len() < RADIO_MIX_PRIME {
+                continue;
+            }
+            if !src.primed || q.len() > RADIO_MIX_MAX {
+                let excess = q.len() - RADIO_MIX_PRIME;
+                q.drain(..excess);
+                src.primed = true;
+            }
+            for s in out.iter_mut() {
+                match q.pop_front() {
+                    Some((l, r)) => {
+                        s.0 += l;
+                        s.1 += r;
+                    }
+                    None => {
+                        src.primed = false;
+                        break;
+                    }
+                }
+            }
+        }
+        for s in out.iter_mut() {
+            *s = (s.0.clamp(-1.0, 1.0), s.1.clamp(-1.0, 1.0));
+        }
+    }
+}
 
 /// Capacity for waveform_out specifically -- NOT shared with
 /// AUDIO_BUFFER_CAPACITY above, deliberately: that constant is sized
@@ -2311,7 +2411,7 @@ fn run(
     // so recording behaves like a second local speaker: muted the same
     // way, unaffected by TCI. Cheap no-op when not currently recording.
     recorder: AudioRecorder,
-    rx_audio_to_radio: Option<Arc<Mutex<VecDeque<f32>>>>,
+    rx_audio_to_radio: Option<RadioAudioQueue>,
     // Muted (not pushed to any of the four audio outputs above) while
     // MOX is active -- see SpectrumHandle::start's doc comment on why.
     mox: Arc<AtomicBool>,
@@ -2324,6 +2424,9 @@ fn run(
     // tci_audio_out/waveform_out/rx_audio_to_radio are untouched. See
     // SpectrumHandle::start's doc comment.
     mute_local_for_tci: Arc<AtomicBool>,
+    // Main receiver: extra receivers' audio to mix into rx_audio_to_radio
+    // -- see RadioAudioMix and SpectrumHandle::set_radio_audio_mix.
+    radio_mix: Arc<Mutex<Option<Arc<RadioAudioMix>>>>,
     stop: Arc<AtomicBool>,
 ) {
     let mut analyzer = SpectrumAnalyzer::open(channel, sample_rate);
@@ -2347,6 +2450,7 @@ fn run(
     // against the actual captured samples to fully remove the ~22-23kHz
     // component while leaving a real ~1.3kHz tone untouched.
     let mut radio_audio_lpf = RxAudioLowpass::new(OUTPUT_RATE as f32);
+    let mut radio_audio_lpf_r = RxAudioLowpass::new(OUTPUT_RATE as f32);
     // See DcBlocker's own doc comment -- strips WDSP's plain-AM-detector
     // DC pedestal (and any other mode's residual DC) before ANY consumer
     // (waveform/CW decoder/gain/clamp/speaker/TCI/radio-audio) sees it.
@@ -2629,6 +2733,9 @@ fn run(
             // comment -- read once per chunk, not per-sample, same as
             // mox_active above.
             let mute_local = mute_local_for_tci.load(Ordering::Relaxed);
+            // This chunk's audio for the radio, extra receivers mixed in
+            // below before it's queued.
+            let mut radio_chunk: Vec<(f32, f32)> = Vec::new();
             for (l, r) in audio {
                 if mute_all {
                     // Silence on the TCI tap rather than nothing, so its
@@ -2698,13 +2805,25 @@ fn run(
                 // muted receiver's silence alongside the monitor, twice
                 // the rate the radio plays, so the queue sat full -- 0.3 s
                 // behind -- and dropped audio.
-                if let Some(radio_out) = radio_out.as_mut().filter(|_| !mute_all) {
-                    let mono_gained = (mono * params.gain).clamp(-1.0, 1.0);
-                    let filtered = radio_audio_lpf.feed(mono_gained);
+                if radio_out.is_some() && !mute_all {
+                    // Muted: silence, as the sound card gets, so the
+                    // radio stays fed at the same rate; through the
+                    // lowpass, so muting doesn't click.
+                    // As the speakers get it (l, r above: Audio Gain,
+                    // Pan, binaural).
+                    let (rl, rr) = if params.muted { (0.0, 0.0) } else { (l, r) };
+                    radio_chunk.push((radio_audio_lpf.feed(rl), radio_audio_lpf_r.feed(rr)));
+                }
+            }
+            if let Some(radio_out) = radio_out.as_mut().filter(|_| !radio_chunk.is_empty()) {
+                if let Some(mix) = radio_mix.lock().unwrap().as_ref() {
+                    mix.mix_into(&mut radio_chunk);
+                }
+                for sample in radio_chunk {
                     if radio_out.len() >= AUDIO_BUFFER_CAPACITY {
                         radio_out.pop_front();
                     }
-                    radio_out.push_back(filtered);
+                    radio_out.push_back(sample);
                 }
             }
         }
@@ -2788,15 +2907,17 @@ pub struct SpectrumHandle {
     /// change in analyzer.c), so calling them from a different thread
     /// than the one that opened the channel is fine.
     channel: i32,
+    /// See set_radio_audio_mix.
+    radio_mix: Arc<Mutex<Option<Arc<RadioAudioMix>>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl SpectrumHandle {
-    /// `rx_audio_to_radio`: main receiver only -- pass `None` for extra
-    /// receivers and the TX spectrum tap (see RadioSession::
-    /// rx_audio_to_radio's doc comment for why only the main receiver
-    /// feeds this).
+    /// `rx_audio_to_radio`: the main receiver's is RadioSession::
+    /// rx_audio_to_radio, the stream the radio plays; an extra receiver's
+    /// is its own queue, mixed into that one (see RadioAudioMix). `None`
+    /// for the TX spectrum tap.
     ///
     /// `mox`: this handle's three audio outputs (audio_out, tci_audio_out,
     /// and rx_audio_to_radio if present) are muted while it's true -- see
@@ -2815,7 +2936,7 @@ impl SpectrumHandle {
         channel: i32,
         iq_buffer: Arc<Mutex<VecDeque<IqSample>>>,
         sample_rate: i32,
-        rx_audio_to_radio: Option<Arc<Mutex<VecDeque<f32>>>>,
+        rx_audio_to_radio: Option<RadioAudioQueue>,
         mox: Arc<AtomicBool>,
         // radio.rs's TxEnd::radio_keyed: the radio still sending the end
         // of an over after `mox` drops. Muted the same as MOX.
@@ -2842,7 +2963,7 @@ impl SpectrumHandle {
         channel: i32,
         iq_buffer: Arc<Mutex<VecDeque<IqSample>>>,
         sample_rate: i32,
-        rx_audio_to_radio: Option<Arc<Mutex<VecDeque<f32>>>>,
+        rx_audio_to_radio: Option<RadioAudioQueue>,
         mox: Arc<AtomicBool>,
         radio_keyed: Arc<AtomicBool>,
         mute_local_for_tci: Arc<AtomicBool>,
@@ -2863,6 +2984,8 @@ impl SpectrumHandle {
         let psk_beacon_offset = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let iq_buffer_for_clear = Arc::clone(&iq_buffer);
+        let radio_mix = Arc::new(Mutex::new(None));
+        let radio_mix_for_handle = Arc::clone(&radio_mix);
         let thread = {
             let duplex = Arc::clone(&duplex);
             let display = Arc::clone(&display);
@@ -2898,6 +3021,7 @@ impl SpectrumHandle {
                     radio_keyed,
                     duplex,
                     mute_local_for_tci,
+                    radio_mix,
                     stop,
                 )
             })
@@ -2917,9 +3041,16 @@ impl SpectrumHandle {
             demod_params,
             iq_buffer: iq_buffer_for_clear,
             channel,
+            radio_mix: radio_mix_for_handle,
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// Main receiver: mix the extra receivers' audio sent to the radio
+    /// into this one's rx_audio_to_radio -- see RadioAudioMix.
+    pub fn set_radio_audio_mix(&self, mix: Arc<RadioAudioMix>) {
+        *self.radio_mix.lock().unwrap() = Some(mix);
     }
 
     /// Clears accumulated spectrum/waterfall history and WDSP's own
@@ -3558,5 +3689,61 @@ mod level_tests {
                 println!("noise amp {amp:e} {mode:?} {agc:?}: rms {r:.4} ({:.1} dBFS)", 20.0 * r.log10());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod radio_audio_mix_tests {
+    use super::*;
+
+    fn source(mix: &Arc<RadioAudioMix>, id: usize, samples: usize, value: (f32, f32)) -> (RadioAudioMixEntry, Arc<AtomicBool>) {
+        let queue = Arc::new(Mutex::new(std::iter::repeat_n(value, samples).collect::<VecDeque<_>>()));
+        let enabled = Arc::new(AtomicBool::new(true));
+        (mix.add(id, queue, Arc::clone(&enabled)), enabled)
+    }
+
+    fn queued(mix: &RadioAudioMix, id: usize) -> usize {
+        mix.sources.lock().unwrap().iter().find(|s| s.id == id).unwrap().queue.lock().unwrap().len()
+    }
+
+    /// Nothing until RADIO_MIX_PRIME is queued; then mixed in, each side
+    /// on its own side (Pan), keeping RADIO_MIX_PRIME in hand, clamped.
+    #[test]
+    fn primes_then_mixes_and_clamps() {
+        let mix = Arc::new(RadioAudioMix::default());
+        let (_entry, _) = source(&mix, 1, RADIO_MIX_PRIME - 1, (0.25, 0.0));
+        let mut out = vec![(0.5, 0.5); 100];
+        mix.mix_into(&mut out);
+        assert!(out.iter().all(|&s| s == (0.5, 0.5)), "not primed yet");
+
+        mix.sources.lock().unwrap()[0].queue.lock().unwrap().push_back((0.25, 0.0));
+        mix.mix_into(&mut out);
+        assert!(out.iter().all(|&s| s == (0.75, 0.5)), "{:?}", out[0]);
+        assert_eq!(queued(&mix, 1), RADIO_MIX_PRIME - 100);
+
+        let (_entry2, _) = source(&mix, 2, RADIO_MIX_PRIME, (0.5, 0.0));
+        let mut out = vec![(0.5, 0.5); 10];
+        mix.mix_into(&mut out);
+        assert!(out.iter().all(|&s| s == (1.0, 0.5)), "clamped: {:?}", out[0]);
+    }
+
+    /// A backlog (the receiver filled its queue while not sent, or while
+    /// transmitting) is trimmed to RADIO_MIX_PRIME, so it isn't heard
+    /// late; switched off, it isn't mixed; closed, it's gone.
+    #[test]
+    fn trims_backlog_and_follows_enable_and_close() {
+        let mix = Arc::new(RadioAudioMix::default());
+        let (entry, enabled) = source(&mix, 1, AUDIO_BUFFER_CAPACITY, (0.25, 0.25));
+        let mut out = vec![(0.0, 0.0); 10];
+        mix.mix_into(&mut out);
+        assert_eq!(queued(&mix, 1), RADIO_MIX_PRIME - 10);
+
+        enabled.store(false, Ordering::Relaxed);
+        let mut out = vec![(0.0, 0.0); 10];
+        mix.mix_into(&mut out);
+        assert!(out.iter().all(|&s| s == (0.0, 0.0)));
+
+        drop(entry);
+        assert!(mix.sources.lock().unwrap().is_empty());
     }
 }
