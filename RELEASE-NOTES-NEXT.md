@@ -11,7 +11,7 @@ hpsdr-rs now uses **WDSP 2.2.0**, Warren Pratt NR0V's latest release of the DSP 
 - **Noise reduction** in FM no longer raises the audio by 6 dB when turned on.
 - Many settings are now checked, so a value out of range is refused instead of silencing the audio or stopping the receiver.
 
-**AGC MED and FAST** keep no hang, as before (2.2.0 left that to the program). **LONG and SLOW** now keep their hang after you've used MED or FAST; before, a visit to MED or FAST turned their hang off.
+**AGC MED and FAST** keep no hang, as before (2.2.0 left that to the program). **LONG and SLOW** now keep their hang after you've used MED or FAST; before, a visit to MED or FAST turned their hang off. The **Attack** slider in Settings → RX (and each extra receiver's) now goes from 1 to 10 ms, the range WDSP 2.2.0 uses, instead of 0 to 20; a saved setting outside it is brought to the nearer end.
 
 The FFTW wisdom file you already have is kept, so the first start after updating isn't slow.
 
