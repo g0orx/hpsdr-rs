@@ -3231,8 +3231,11 @@ impl SpectrumHandle {
         *self.demod_params.lock().unwrap()
     }
 
+    /// 1-10 ms: WDSP 2.2.0 keeps the AGC attack in that range (below 1 ms
+    /// it left the AGC no look-ahead), so a saved value outside it -- the
+    /// slider went 0-20 before -- is brought in here.
     pub fn set_agc_attack_ms(&self, v: i32) {
-        self.demod_params.lock().unwrap().agc_attack_ms = v.max(0);
+        self.demod_params.lock().unwrap().agc_attack_ms = v.clamp(1, 10);
     }
     pub fn set_agc_decay_ms(&self, v: i32) {
         self.demod_params.lock().unwrap().agc_decay_ms = v.max(0);

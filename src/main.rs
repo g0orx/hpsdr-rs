@@ -13511,7 +13511,7 @@ impl eframe::App for HpsdrApp {
                                             ui,
                                             &mut connected.slider_scroll_accum,
                                             &mut attack,
-                                            0..=20,
+                                            1..=10,
                                             1,
                                             " ms",
                                         ) {
@@ -20714,7 +20714,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             ui.horizontal_wrapped(|ui| {
                 let mut attack = agc_params.agc_attack_ms;
                 ui.label("Attack:");
-                if scroll_slider_i32(ui, &mut rx.slider_scroll_accum, &mut attack, 0..=20, 1, " ms") {
+                if scroll_slider_i32(ui, &mut rx.slider_scroll_accum, &mut attack, 1..=10, 1, " ms") {
                     rx.spectrum.set_agc_attack_ms(attack);
                     rx.settings_dirty.store(true, Ordering::Relaxed);
                 }

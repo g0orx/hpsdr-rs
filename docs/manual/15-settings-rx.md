@@ -110,16 +110,16 @@ Medium/Fast -- is chosen from the main window's AGC menu, not here):
 
 | Slider | Range | Step |
 |---|---|---|
-| Attack | 0-20 ms | 1 |
+| Attack | 1-10 ms | 1 |
 | Decay | 0-2000 ms | 25 |
 | Hang | 0-2000 ms | 25 |
 | Top | 0.0-140.0 dB | 2.0 |
 | Slope | 0-100 dB | 2 |
 
 **Hang** acts only in **Long** and **Slow**: **Medium** and **Fast** have
-no hang, whatever it's set to. WDSP keeps **Attack** between 1 and 10 ms,
-so a setting outside that acts as the nearest end of it, and **Decay** at
-least 1 ms.
+no hang, whatever it's set to. **Attack** is 1-10 ms, the range WDSP
+uses (before, the slider went 0-20 ms, and a saved setting outside 1-10
+is brought to the nearer end); WDSP keeps **Decay** at least 1 ms.
 
 **Top** is also available directly on the main window as **AGC Gain**
 (piHPSDR's name for the same value) -- both control the identical setting.
