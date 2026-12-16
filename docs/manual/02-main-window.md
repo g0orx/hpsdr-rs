@@ -443,16 +443,20 @@ in FM and it stays there. Extra receivers remember theirs separately.
 
 **Mute**, next to the slider, silences the speakers without moving it,
 so unmuting comes back at the same level. It's shown in red while on.
-Only the speakers go quiet: [Record](#record), TCI's audio stream, the
-waveform display and the CW decoder all carry on. Mute is saved, so
+The speakers go quiet, and so does the radio's own speaker or headphones
+with [Send RX audio to radio](15-settings-rx.md#send-rx-audio-to-radio);
+[Record](#record), TCI's audio stream, the waveform display and the CW
+decoder all carry on. Mute is saved, so
 hpsdr-rs starts muted if you left it muted. Extra receiver windows have
 their own.
 
 **Pan**, after Mute, moves the receiver's audio between the left and
 right speakers, from **L100** through the centre (**C**) to **R100**.
-Double-click it to centre it again. Only what you hear is panned: the
-CW decoder, the waveform display and **Send RX audio to radio** still
-get the full audio. Each receiver keeps its own Pan.
+Double-click it to centre it again. Only what you hear is panned, on
+the speakers and on the radio's headphones with **Send RX audio to
+radio**; the CW decoder and the waveform display still get the full
+audio. Each receiver keeps its own Pan, so with two receivers you can
+put one in each ear.
 
 ## Noise/AGC toggles
 

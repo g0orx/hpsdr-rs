@@ -25,8 +25,8 @@ nothing on the computer: no sound card is opened, for listening on the
 radio's own speaker or headphones with Settings → RX → [Send RX audio to
 radio](15-settings-rx.md#send-rx-audio-to-radio). Recording and TCI audio
 carry on. A note under the list warns if Send RX audio to radio is off,
-as the receiver then isn't heard anywhere. (The main window's **Mute**
-also silences only the computer, while the radio still gets the audio.)
+as the receiver then isn't heard anywhere. The main window's **Mute**
+silences the radio too.
 
 ## TX audio: Input device
 

@@ -43,7 +43,24 @@ sampling options stay here in Settings → RX.
 
 On an [Ozy](19-ozy-usb.md#atlas-clocks), the **Atlas clocks** section
 here picks which boards supply the 122.88 MHz clock and 10 MHz
-reference.
+reference. On a Hermes Lite 2, [HL2 clocks](#hl2-clocks) sets up its
+CL1 and CL2 jacks.
+
+## HL2 clocks
+
+Shown for a Hermes Lite 2 on Protocol 1, as Thetis's HL2 options:
+
+- **CL1: external 10 MHz reference** -- locks the HL2's clock to a
+  10 MHz reference connected to its CL1 jack, a GPS-disciplined
+  oscillator for example, so the radio is exactly on frequency. Leave it
+  off with nothing connected there: without a reference, the HL2 has no
+  clock and can't receive until it's turned off again.
+- **CL2 output** -- a clock on the CL2 jack, for other equipment, at the
+  frequency set next to it, 1 to 200 MHz (10 MHz to start with).
+
+Both are written to the HL2 as soon as they change, and saved per radio.
+With both off, as they start, nothing is sent and the HL2 runs as it
+powers up.
 
 ## Send RX audio to radio
 
@@ -51,6 +68,19 @@ A checkbox that routes the demodulated audio back out through the radio's
 own local audio jack, in addition to your computer's speakers -- or
 instead of them, with Settings → Audio → Output device [**None (radio
 only)**](05-settings-audio.md#rx-audio-output-device).
+
+The radio gets what the speakers get, in stereo: Audio gain,
+[Mute and Pan](02-main-window.md#audio-gain), and binaural. An extra
+receiver can be added to it with **Send audio to radio** in its own
+[settings](03-extra-receivers.md#extra-receiver-settings); it's mixed in with the main
+receiver at its own Audio gain, so with one panned left and the other
+right you hear both, one in each ear.
+
+**Swap left and right**, shown under it, sends the right channel first.
+Radios don't all play the two channels the same way round, so this
+starts as Thetis does: on for Protocol 2 radios other than Hermes,
+ANAN-10 and ANAN-100, off for the rest (and on Protocol 1). If Pan comes
+out reversed in the radio's headphones, change it; it's saved per radio.
 
 On a HermesLite2 running Protocol 1 with the **HL2+ Audio Codec** option
 below left off (the default), this has no effect -- that board's stock

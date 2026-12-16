@@ -212,6 +212,10 @@ radio, and has no effect on the local mic or TCI audio. Turn **Mic gain** down
 before switching it on, then set it again. It isn't shown for a radio
 without the setting, such as a Hermes Lite 2.
 
+**Radio mic input: 3.5 mm / XLR**, on an [ANAN G2](26-anan-g2.md) only,
+chooses which of its mic sockets it uses. It starts on 3.5 mm and is
+saved per radio.
+
 ## FM deviation
 
 The peak deviation when transmitting FM: **5 kHz (wide)**, the default,
