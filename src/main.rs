@@ -2334,6 +2334,8 @@ fn midi_action_label(action: MidiAction, connected: &ConnectedState) -> &'static
 
 /// Fixed Hz-per-MESSAGE for a Wheel binding, before `MidiBinding::
 /// sensitivity` is applied (default sensitivity 1.0 -> this value as-is).
+/// RIT/XIT only now: a MIDI wheel's VFO Tune moves by the VFO step
+/// instead (see MidiTuneState).
 ///
 /// Deliberately per-message, not per-unit-of-delta-magnitude (an earlier
 /// version of this multiplied the step by `ev.value - 64`'s raw
@@ -2365,6 +2367,107 @@ fn midi_wheel_step_hz(ev: RawMidiEvent, binding: &MidiBinding) -> Option<i64> {
     }
     let direction = if binding.reverse { -delta.signum() } else { delta.signum() };
     Some((MIDI_WHEEL_HZ_PER_MESSAGE as f64 * direction as f64 * binding.sensitivity as f64).round() as i64)
+}
+
+/// A MIDI wheel's VFO tuning (VFO Tune / VFO B Tune): each message moves
+/// the VFO by `sensitivity` VFO steps, as the scroll wheel and a
+/// front-panel controller's VFO knob do (REAL REQUEST: it ignored the
+/// step, moving a fixed 10 Hz a message). Fractions of a step carry over
+/// to the next message in the same direction, so a Sensitivity below 1
+/// needs several messages a step.
+///
+/// Acceleration (Settings -> MIDI, REAL REQUEST): turned quickly, each
+/// message moves more steps -- 1x up to MIDI_TUNE_ACCEL_FROM messages a
+/// second (applied ones, after the binding's Rate Limit), rising to
+/// MIDI_TUNE_ACCEL_MAX x at MIDI_TUNE_ACCEL_FULL. The rate is smoothed
+/// over a few messages; a pause or a change of direction starts again
+/// at 1x, so slowing down to land on a frequency works as before.
+#[derive(Debug, Clone, Copy)]
+struct MidiTuneState {
+    last: Instant,
+    /// Smoothed time between messages, s.
+    interval_s: f64,
+    direction: i64,
+    fraction: f64,
+}
+
+const MIDI_TUNE_ACCEL_FROM: f64 = 8.0;
+const MIDI_TUNE_ACCEL_FULL: f64 = 50.0;
+const MIDI_TUNE_ACCEL_MAX: f64 = 10.0;
+/// Longer than this between messages starts again at 1x.
+const MIDI_TUNE_PAUSE_S: f64 = 0.25;
+
+impl MidiTuneState {
+    fn new(now: Instant) -> Self {
+        Self { last: now, interval_s: MIDI_TUNE_PAUSE_S, direction: 0, fraction: 0.0 }
+    }
+
+    /// Whole VFO steps for one message in `direction` (+1/-1), at `now`.
+    fn steps(&mut self, direction: i64, sensitivity: f32, accelerate: bool, now: Instant) -> i32 {
+        let dt = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        if direction != self.direction || dt > MIDI_TUNE_PAUSE_S {
+            self.direction = direction;
+            self.interval_s = MIDI_TUNE_PAUSE_S;
+            self.fraction = 0.0;
+        } else {
+            self.interval_s = 0.6 * self.interval_s + 0.4 * dt.max(1e-4);
+        }
+        let multiplier = if accelerate {
+            let rate = 1.0 / self.interval_s;
+            let t = ((rate - MIDI_TUNE_ACCEL_FROM) / (MIDI_TUNE_ACCEL_FULL - MIDI_TUNE_ACCEL_FROM)).clamp(0.0, 1.0);
+            1.0 + (MIDI_TUNE_ACCEL_MAX - 1.0) * t
+        } else {
+            1.0
+        };
+        let total = self.fraction + direction as f64 * sensitivity as f64 * multiplier;
+        let whole = total.trunc();
+        self.fraction = total - whole;
+        whole as i32
+    }
+}
+
+/// VFO A's (VfoTune) or VFO B's frequency as shown, in RF space
+/// (transverter offset included) -- what VFO steps land on multiples of.
+fn vfo_rf_hz(connected: &ConnectedState, action: MidiAction, freq_hz: u32) -> i64 {
+    if action == MidiAction::VfoBTune {
+        connected.vfo_b_frequency_hz as i64 + vfo_b_rf_offset(connected)
+    } else {
+        let dial = if connected.ctun { connected.ctun_frequency_hz } else { freq_hz };
+        let offset = connected
+            .active_xvtr
+            .as_deref()
+            .and_then(|name| connected.xvtrs.iter().find(|x| x.name == name))
+            .map_or(0, xvtr_rf_offset);
+        dial as i64 + offset
+    }
+}
+
+/// How far one message of a VFO Tune / VFO B Tune Wheel binding moves the
+/// VFO, Hz: a front-panel controller's (dispatch_controller_event, which
+/// has already worked out its VFO steps) as it says; a MIDI wheel's in
+/// VFO steps, see MidiTuneState. None: not a whole step yet.
+fn midi_vfo_tune_delta(
+    connected: &mut ConnectedState,
+    binding: &MidiBinding,
+    ev: RawMidiEvent,
+    freq_hz: u32,
+) -> Option<i64> {
+    let hz = midi_wheel_step_hz(ev, binding)?;
+    if ev.channel == CONTROLLER_MIDI_CHANNEL {
+        return Some(hz);
+    }
+    let now = Instant::now();
+    let accelerate = connected.midi_tune_acceleration;
+    let steps = connected
+        .midi_tune_state
+        .entry((binding.event, binding.channel, binding.number))
+        .or_insert_with(|| MidiTuneState::new(now))
+        .steps(hz.signum(), binding.sensitivity, accelerate, now);
+    if steps == 0 {
+        return None;
+    }
+    Some(vfo_step_delta(vfo_rf_hz(connected, binding.action, freq_hz), connected.vfo_step_hz, steps))
 }
 
 /// Looks up `ev` against `connected.midi_bindings` and, on a match, applies
@@ -2646,18 +2749,7 @@ fn dispatch_controller_event(
             if whole == 0 {
                 return;
             }
-            let rf_hz = if action == MidiAction::VfoTune {
-                let dial = if connected.ctun { connected.ctun_frequency_hz } else { freq_hz };
-                let offset = connected
-                    .active_xvtr
-                    .as_deref()
-                    .and_then(|name| connected.xvtrs.iter().find(|x| x.name == name))
-                    .map_or(0, xvtr_rf_offset);
-                dial as i64 + offset
-            } else {
-                connected.vfo_b_frequency_hz as i64 + vfo_b_rf_offset(connected)
-            };
-            let delta = vfo_step_delta(rf_hz, connected.vfo_step_hz, whole);
+            let delta = vfo_step_delta(vfo_rf_hz(connected, action, freq_hz), connected.vfo_step_hz, whole);
             // As a MIDI Wheel message moving `delta` Hz.
             let sensitivity = delta.unsigned_abs() as f32 / MIDI_WHEEL_HZ_PER_MESSAGE as f32;
             apply_midi_binding(
@@ -2951,7 +3043,7 @@ fn apply_midi_binding(
             );
         }
         MidiAction::VfoTune => {
-            let Some(step) = midi_wheel_step_hz(ev, &binding) else { return };
+            let Some(step) = midi_vfo_tune_delta(connected, &binding, ev, freq_hz) else { return };
             let new_freq = (dial_freq_hz as i64 + step).max(0) as u32;
             let (effective_freq, retune) = resolve_tune(connected.ctun, freq_hz, sample_rate, passband, new_freq);
             if let Some(lo) = retune {
@@ -2976,7 +3068,7 @@ fn apply_midi_binding(
             // of its own. tx_dial_freq_hz's own per-frame reconciliation
             // (just above this dispatch call site) already reads this
             // field fresh every frame, so nothing else needs to react.
-            let Some(step) = midi_wheel_step_hz(ev, &binding) else { return };
+            let Some(step) = midi_vfo_tune_delta(connected, &binding, ev, freq_hz) else { return };
             connected.vfo_b_frequency_hz = (connected.vfo_b_frequency_hz as i64 + step).max(0) as u32;
             sat_follow_vfo_b(connected, step, dial_freq_hz, freq_hz, sample_rate, passband);
         }
@@ -3710,6 +3802,12 @@ struct ConnectedState {
     /// (a fresh one each connection is correct -- there's nothing to
     /// "resume" about a debounce timer).
     midi_wheel_last_step: std::collections::HashMap<(MidiEventKind, Option<u8>, u8), Instant>,
+    /// Per-Wheel-binding VFO tuning state -- see MidiTuneState. Keyed as
+    /// midi_wheel_last_step; transient.
+    midi_tune_state: std::collections::HashMap<(MidiEventKind, Option<u8>, u8), MidiTuneState>,
+    /// Settings -> MIDI: accelerate VFO tuning when a wheel is turned
+    /// quickly (MidiTuneState). Saved as Config::midi_tune_acceleration.
+    midi_tune_acceleration: bool,
     /// MIDI feedback (midi::MidiWorker::feedback): the value each Knob
     /// binding's control was last sent or moved to, so only changes are
     /// sent -- and a control's own movement isn't echoed back to it --
@@ -5985,6 +6083,8 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 midi_unmatched_last_logged: None,
                 midi_import_message: None,
                 midi_wheel_last_step: std::collections::HashMap::new(),
+                midi_tune_state: std::collections::HashMap::new(),
+                midi_tune_acceleration: cfg.midi_tune_acceleration.unwrap_or(true),
                 midi_feedback_sent: std::collections::HashMap::new(),
                 midi_feedback_generation: 0,
                 audio_output,
@@ -11940,6 +12040,17 @@ impl eframe::App for HpsdrApp {
                                             });
                                         }
                                     }
+                                    if ui
+                                        .checkbox(&mut connected.midi_tune_acceleration, "Accelerate VFO tuning when turned quickly")
+                                        .on_hover_text(
+                                            "A wheel bound to VFO Tune or VFO B Tune moves by the VFO step. \
+                                             With this on, turning it quickly moves more steps at a time, \
+                                             up to 10 times as many; turning slowly moves one step at a time.",
+                                        )
+                                        .changed()
+                                    {
+                                        settings_changed = true;
+                                    }
 
                                     ui.add_space(8.0);
                                     ui.separator();
@@ -12047,7 +12158,9 @@ impl eframe::App for HpsdrApp {
                                                      moves the value -- lower it if a light touch \
                                                      moves too far (common on a continuous, \
                                                      no-detent encoder), raise it if it feels \
-                                                     sluggish. 1.0 is the default.",
+                                                     sluggish. 1.0 is the default. VFO Tune and VFO B \
+                                                     Tune move this many VFO steps (the VFO-A step \
+                                                     box) a movement; RIT and XIT 10 Hz.",
                                                 );
                                                 scroll_drag_value_f32(
                                                     ui,
@@ -16116,6 +16229,7 @@ impl eframe::App for HpsdrApp {
                         midi_device_name: connected.midi.device_name.lock().unwrap().clone(),
                         midi_bindings: connected.midi_bindings.clone(),
                         midi_feedback: Some(connected.midi.feedback.load(Ordering::Relaxed)),
+                        midi_tune_acceleration: Some(connected.midi_tune_acceleration),
                     }
                     .save(connected.device.mac);
                 }
@@ -22181,6 +22295,49 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steps of a MIDI wheel turned at `per_second` messages a second.
+    fn midi_tune_run(per_second: f64, messages: usize, sensitivity: f32, accelerate: bool) -> Vec<i32> {
+        let start = Instant::now();
+        let mut state = MidiTuneState::new(start);
+        (1..=messages)
+            .map(|i| state.steps(1, sensitivity, accelerate, start + Duration::from_secs_f64(i as f64 / per_second)))
+            .collect()
+    }
+
+    /// Slowly: one VFO step a message, with or without acceleration.
+    #[test]
+    fn midi_tune_slow_is_one_step_a_message() {
+        assert!(midi_tune_run(4.0, 20, 1.0, true).iter().all(|&s| s == 1));
+        assert!(midi_tune_run(60.0, 20, 1.0, false).iter().all(|&s| s == 1));
+    }
+
+    /// Quickly: more steps a message, up to MIDI_TUNE_ACCEL_MAX, after a
+    /// few messages; a pause starts again at one step.
+    #[test]
+    fn midi_tune_accelerates_when_quick() {
+        let fast = midi_tune_run(60.0, 30, 1.0, true);
+        assert_eq!(fast[0], 1, "the first message after a pause");
+        assert_eq!(*fast.last().unwrap(), MIDI_TUNE_ACCEL_MAX as i32);
+        assert!(fast.windows(2).all(|w| w[1] >= w[0]), "speeds up smoothly: {fast:?}");
+        let medium = midi_tune_run(20.0, 30, 1.0, true);
+        assert!((2..=4).contains(medium.last().unwrap()), "{medium:?}");
+
+        let start = Instant::now();
+        let mut state = MidiTuneState::new(start);
+        for i in 1..=30 {
+            state.steps(1, 1.0, true, start + Duration::from_millis(i * 16));
+        }
+        assert_eq!(state.steps(1, 1.0, true, start + Duration::from_millis(30 * 16 + 400)), 1, "after a pause");
+        assert_eq!(state.steps(-1, 1.0, true, start + Duration::from_millis(30 * 16 + 410)), -1, "reversing");
+    }
+
+    /// A Sensitivity below 1 carries the fraction: 0.25 is a step every
+    /// fourth message.
+    #[test]
+    fn midi_tune_fractional_sensitivity_carries_over() {
+        assert_eq!(midi_tune_run(4.0, 8, 0.25, true), vec![0, 0, 0, 1, 0, 0, 0, 1]);
+    }
 
     /// Waterfall Auto follows the noise floor, not the signals: a busy
     /// band (a third of the bins 60 dB up) leaves it on the floor, where

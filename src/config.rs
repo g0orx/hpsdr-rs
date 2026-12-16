@@ -737,6 +737,10 @@ pub struct Config {
     /// midi::MidiWorker::feedback. Missing = off.
     #[serde(default)]
     pub midi_feedback: Option<bool>,
+    /// Speed up MIDI VFO tuning when a wheel is turned quickly -- see
+    /// MidiTuneState in main.rs. Missing = on.
+    #[serde(default)]
+    pub midi_tune_acceleration: Option<bool>,
 }
 
 fn default_nb_threshold() -> f64 {
