@@ -49,6 +49,14 @@ Audio gaps](02-main-window.md#s-meter--power-meter) for what to try.
 Also shows the hpsdr-rs version, the author's name and contact email, and
 the version of the WDSP DSP library (by Warren Pratt NR0V) built in.
 
+hpsdr-rs uses **WDSP 2.2.0**, as released, for all its receive and
+transmit processing: demodulation, filters, AGC, noise blankers and noise
+reduction, the transmit chain with its compressor, equalizer and ALC, and
+PureSignal. The only change hpsdr-rs makes to it is one PureSignal
+setting carried over from deskHPSDR. WDSP's own reference manual,
+*WDSP Guide*, comes with each release at
+[OpenHPSDR-wdsp](https://github.com/TAPR/OpenHPSDR-wdsp).
+
 ---
 
 [← Extra Receivers](03-extra-receivers.md) | [Index](README.md) | [Audio →](05-settings-audio.md)

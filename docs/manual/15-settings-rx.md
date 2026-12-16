@@ -116,6 +116,11 @@ Medium/Fast -- is chosen from the main window's AGC menu, not here):
 | Top | 0.0-140.0 dB | 2.0 |
 | Slope | 0-100 dB | 2 |
 
+**Hang** acts only in **Long** and **Slow**: **Medium** and **Fast** have
+no hang, whatever it's set to. WDSP keeps **Attack** between 1 and 10 ms,
+so a setting outside that acts as the nearest end of it, and **Decay** at
+least 1 ms.
+
 **Top** is also available directly on the main window as **AGC Gain**
 (piHPSDR's name for the same value) -- both control the identical setting.
 Its default (80 dB) matches piHPSDR's own -- if AGC-on audio sounds
