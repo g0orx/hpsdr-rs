@@ -5233,6 +5233,111 @@ pub struct Hl2IoBoardShared {
     pub detected: AtomicBool,
     /// TX frequency as the operator sees it (transverter RF, not IF).
     pub tx_rf_frequency_hz: AtomicU64,
+    /// HL2 clock jacks (Settings -> RX, see Hl2Clock): CL1 as an
+    /// external 10 MHz reference input.
+    pub cl1_ext_10mhz: AtomicBool,
+    /// CL2's output frequency in kHz, 0 = off.
+    pub cl2_khz: AtomicU32,
+    /// CL2's frequency as set in Settings -> RX, kept while CL2 is off.
+    pub cl2_setting_khz: AtomicU32,
+}
+
+/// HL2 I2C bus 1, which the VersaClock 5P49V5 clock generator is on
+/// (I2C address 0x6A, written as 0xD4 by Thetis); same frame layout as
+/// bus 2 above. As deskHPSDR's old_protocol.c and the HL2 project's
+/// hermeslite.py (write_versa5).
+const HL2_I2C1_C0: u8 = 0x3C << 1;
+const HL2_VERSA5_ADDR: u8 = 0x6A;
+
+/// CL1 as a 10 MHz reference: the clock chip's PLL runs from CL1 instead
+/// of the 38.4 MHz crystal, 10 MHz x 288 = 2880 MHz, and its divider
+/// brings that to the AD9866's 76.8 MHz. (Register, value) pairs, as
+/// Thetis-HL2 (setup.cs clockRegisterData10MhzEnable), deskHPSDR
+/// (HL2CL1on) and hermeslite.py (enable_cl1_cl2_10mhz).
+const HL2_CL1_10MHZ_ON: [(u8, u8); 14] = [
+    (0x10, 0xc0), (0x13, 0x03), (0x10, 0x40), (0x2d, 0x01), (0x2e, 0x20), (0x22, 0x03), (0x23, 0x00),
+    (0x24, 0x00), (0x25, 0x00), (0x19, 0x00), (0x1a, 0x00), (0x1b, 0x00), (0x18, 0x00), (0x17, 0x12),
+];
+/// Back to the crystal (the HL2's power-on setup): 38.4 MHz x 68 =
+/// 2611.2 MHz. As Thetis-HL2's clockRegisterData10MhzDisable.
+const HL2_CL1_10MHZ_OFF: [(u8, u8); 14] = [
+    (0x10, 0xc0), (0x13, 0x00), (0x10, 0x80), (0x2d, 0x01), (0x2e, 0x10), (0x22, 0x00), (0x23, 0x00),
+    (0x24, 0x00), (0x25, 0x00), (0x19, 0x00), (0x1a, 0x00), (0x1b, 0x00), (0x18, 0x40), (0x17, 0x04),
+];
+/// CL2 off, as Thetis-HL2's clockRegisterDataCl2Off.
+const HL2_CL2_OFF: [(u8, u8); 10] = [
+    (0x62, 0x5b), (0x2c, 0x00), (0x31, 0x00), (0x3d, 0x00), (0x3e, 0x00), (0x32, 0x00), (0x33, 0x00),
+    (0x34, 0x00), (0x35, 0x00), (0x63, 0x00),
+];
+/// CL2's output frequency range, kHz (Settings -> RX).
+pub const HL2_CL2_KHZ_RANGE: std::ops::RangeInclusive<u32> = 1_000..=200_000;
+
+/// CL2 on at `khz`: its output divider from the clock chip's VCO, which
+/// reaches the dividers halved -- 1305.6 MHz from the crystal, 1440 MHz
+/// with CL1 as a 10 MHz reference. Divider = VCO / f: a 12-bit integer
+/// (registers 0x3d-0x3e) and a fraction in units of 2^-24 placed from
+/// bit 29 of a 30-bit field (0x32-0x35, the last also holding the
+/// spread-spectrum enable, left off). As Thetis-HL2's ControlCl2 and
+/// hermeslite.py's enable_cl2_61p44 (61.44 MHz: 21.25, fraction 0x400000).
+fn hl2_cl2_on(khz: u32, cl1_ext_10mhz: bool) -> [(u8, u8); 10] {
+    let vco_mhz = if cl1_ext_10mhz { 1440.0 } else { 1305.6 };
+    let divider = vco_mhz * 1000.0 / khz.max(1) as f64;
+    let integer = (divider as u32).min(0xfff);
+    let frac = ((divider - integer as f64) * (1u32 << 24) as f64) as u32 & 0xff_ffff;
+    [
+        (0x62, 0x3b), // CMOS output, 3.3 V
+        (0x2c, 0x00), // no aux output on clock 1
+        (0x31, 0x81), // clock 2 from its divider
+        (0x3d, (integer >> 4) as u8),
+        (0x3e, (integer << 4) as u8),
+        (0x32, (frac >> 22) as u8),
+        (0x33, (frac >> 14) as u8),
+        (0x34, (frac >> 6) as u8),
+        (0x35, ((frac << 2) & 0xfc) as u8),
+        (0x63, 0x01), // clock 2 on
+    ]
+}
+
+/// Programs the HL2's clock jacks through P1's HermesLite slot, ahead of
+/// the IO board's writes (see Hl2IoBoard): one register write a slot,
+/// whenever the settings differ from what was last written. The HL2
+/// powers up with both off, so with both left off nothing is ever sent.
+/// Written once, not repeated: rewriting the clock chip makes its PLL
+/// relock. REAL REQUEST (issue #20): as Thetis-HL2's "Ext 10MHz (CL1
+/// Input)" and "Enable CL2 ... MHz", and deskHPSDR's CL1 switch.
+#[derive(Default)]
+struct Hl2Clock {
+    queue: VecDeque<(u8, u8)>,
+    /// What the queued and sent writes set up: CL1 on, CL2's kHz (0 off).
+    applied: (bool, u32),
+}
+
+impl Hl2Clock {
+    fn next_cc(&mut self, cl1_ext_10mhz: bool, cl2_khz: u32) -> Option<(u8, u8, u8, u8, u8)> {
+        if self.queue.is_empty() && (cl1_ext_10mhz, cl2_khz) != self.applied {
+            let cl1_changed = cl1_ext_10mhz != self.applied.0;
+            if cl1_changed {
+                self.queue.extend(if cl1_ext_10mhz { HL2_CL1_10MHZ_ON } else { HL2_CL1_10MHZ_OFF });
+            }
+            // CL2's divider depends on the VCO, so it's set again when
+            // CL1 changes too.
+            if cl2_khz != 0 {
+                self.queue.extend(hl2_cl2_on(cl2_khz, cl1_ext_10mhz));
+            } else if self.applied.1 != 0 {
+                self.queue.extend(HL2_CL2_OFF);
+            }
+            if cl1_changed || cl2_khz != self.applied.1 {
+                eprintln!(
+                    "HL2 clocks: CL1 {}, CL2 {}",
+                    if cl1_ext_10mhz { "10 MHz reference in" } else { "off" },
+                    if cl2_khz == 0 { "off".to_string() } else { format!("{:.3} MHz out", cl2_khz as f64 / 1000.0) }
+                );
+            }
+            self.applied = (cl1_ext_10mhz, cl2_khz);
+        }
+        let (reg, val) = self.queue.pop_front()?;
+        Some((HL2_I2C1_C0, HL2_I2C_WRITE, 0x80 | HL2_VERSA5_ADDR, reg, val))
+    }
 }
 
 /// HL2 I2C tunnel: C&C address 0x3D (I2C bus 2) in C0, plus C0 bit 7
@@ -6217,6 +6322,7 @@ fn sender_loop(
     let mut tx_iq_pacer = TxIqPacer::new();
     let mut tx_drain = TxDrain::new(tx_end);
     let mut hl2_iob = Hl2IoBoard::default();
+    let mut hl2_clock = Hl2Clock::default();
 
     // Absolute-deadline pacing, not `thread::sleep(interval)` computed
     // fresh each iteration (which this loop used until now) -- same
@@ -6475,12 +6581,19 @@ fn sender_loop(
                 (_, false) => 1,
                 (_, true) => 2,
             };
-            hl2_iob.next_cc(
-                hl2_io_board.detected.load(Ordering::Relaxed),
-                hl2_io_board.tx_rf_frequency_hz.load(Ordering::Relaxed),
-                rx_frequency_hz.load(Ordering::Relaxed),
-                rf_inputs,
-            )
+            hl2_clock
+                .next_cc(
+                    hl2_io_board.cl1_ext_10mhz.load(Ordering::Relaxed),
+                    hl2_io_board.cl2_khz.load(Ordering::Relaxed),
+                )
+                .or_else(|| {
+                    hl2_iob.next_cc(
+                        hl2_io_board.detected.load(Ordering::Relaxed),
+                        hl2_io_board.tx_rf_frequency_hz.load(Ordering::Relaxed),
+                        rx_frequency_hz.load(Ordering::Relaxed),
+                        rf_inputs,
+                    )
+                })
         } else {
             None
         };
@@ -10430,8 +10543,6 @@ mod tests {
         assert_eq!(drive_byte_for_watts(8.0, default_pa_gain_db(Boards::Saturn)), 14);
     }
 
-    /// Values from the IO board's own frequency-code table
-    /// (james.ahlstrom.name/frequencycodes.html, hertz2fcode).
     /// The G2's XLR mic input is byte 50 bit 0x20, as deskHPSDR and
     /// Thetis; the other byte 50 bits are left alone.
     #[test]
@@ -10442,6 +10553,55 @@ mod tests {
         assert_eq!(packet(true), 0x20);
     }
 
+    /// Every write of a clock sequence, as (register, value).
+    fn hl2_clock_writes(clock: &mut Hl2Clock, cl1: bool, cl2_khz: u32) -> Vec<(u8, u8)> {
+        let mut writes = Vec::new();
+        while let Some((c0, c1, c2, reg, val)) = clock.next_cc(cl1, cl2_khz) {
+            assert_eq!((c0, c1, c2), (0x78, 0x06, 0xea), "I2C bus 1 write to the VersaClock, as deskHPSDR");
+            writes.push((reg, val));
+        }
+        writes
+    }
+
+    /// CL1 as a 10 MHz reference with CL2 at 10 MHz is exactly
+    /// deskHPSDR's HL2CL1on sequence (which always pairs them); CL2's
+    /// divider for 61.44 MHz from the crystal is hermeslite.py's
+    /// enable_cl2_61p44 (21.25: 0x015, fraction 0x400000).
+    #[test]
+    fn hl2_clock_writes_match_the_references() {
+        let deskhpsdr_cl1_on: [u8; 48] = [
+            0x10, 0xc0, 0x13, 0x03, 0x10, 0x40, 0x2d, 0x01, 0x2e, 0x20, 0x22, 0x03, 0x23, 0x00, 0x24, 0x00, 0x25,
+            0x00, 0x19, 0x00, 0x1A, 0x00, 0x1B, 0x00, 0x18, 0x00, 0x17, 0x12, 0x62, 0x3b, 0x2c, 0x00, 0x31, 0x81,
+            0x3d, 0x09, 0x3e, 0x00, 0x32, 0x00, 0x33, 0x00, 0x34, 0x00, 0x35, 0x00, 0x63, 0x01,
+        ];
+        let mut clock = Hl2Clock::default();
+        let writes: Vec<u8> = hl2_clock_writes(&mut clock, true, 10_000).into_iter().flat_map(|(r, v)| [r, v]).collect();
+        assert_eq!(writes, deskhpsdr_cl1_on);
+
+        let cl2 = hl2_cl2_on(61_440, false);
+        assert_eq!(&cl2[3..9], &[(0x3d, 0x01), (0x3e, 0x50), (0x32, 0x01), (0x33, 0x00), (0x34, 0x00), (0x35, 0x00)]);
+    }
+
+    /// Nothing is sent with both off (the HL2's power-on state); a change
+    /// sends only what it needs, once; CL1 changing sets CL2 again, as
+    /// its divider depends on the VCO.
+    #[test]
+    fn hl2_clock_sends_only_changes() {
+        let mut clock = Hl2Clock::default();
+        assert!(hl2_clock_writes(&mut clock, false, 0).is_empty(), "defaults: nothing");
+        let on = hl2_clock_writes(&mut clock, false, 116_000);
+        assert_eq!(on.len(), 10, "CL2 only");
+        assert!(hl2_clock_writes(&mut clock, false, 116_000).is_empty(), "not repeated");
+        let cl1 = hl2_clock_writes(&mut clock, true, 116_000);
+        assert_eq!(cl1.len(), 24, "CL1, then CL2 for the new VCO");
+        assert_ne!(cl1[14..], on[..], "a different divider from 1440 MHz");
+        let off = hl2_clock_writes(&mut clock, true, 0);
+        assert_eq!(off, HL2_CL2_OFF.to_vec());
+        assert_eq!(hl2_clock_writes(&mut clock, false, 0), HL2_CL1_10MHZ_OFF.to_vec());
+    }
+
+    /// Values from the IO board's own frequency-code table
+    /// (james.ahlstrom.name/frequencycodes.html, hertz2fcode).
     #[test]
     fn hl2_iob_fcode_matches_board() {
         assert_eq!(hl2_iob_fcode(0), 0);

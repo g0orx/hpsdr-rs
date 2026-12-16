@@ -963,6 +963,54 @@ fn low_cut_ui(ui: &mut egui::Ui, scroll_accum: &mut f32, spectrum: &SpectrumHand
     changed
 }
 
+/// CL2's frequency until one is set: 10 MHz, as deskHPSDR's CL2 and the
+/// issue #20 request.
+const HL2_CL2_DEFAULT_KHZ: u32 = 10_000;
+
+/// Settings -> RX -> HL2 clocks (issue #20): CL1 as an external 10 MHz
+/// reference input, and CL2 as a clock output at a chosen frequency, as
+/// Thetis-HL2's HL2 Options. Written to the radio's clock chip by the
+/// sender (radio::Hl2Clock) as soon as they change. True if one did.
+fn hl2_clocks_ui(ui: &mut egui::Ui, clocks: &radio::Hl2IoBoardShared) -> bool {
+    let mut changed = false;
+    ui.strong("HL2 clocks");
+    let mut cl1 = clocks.cl1_ext_10mhz.load(Ordering::Relaxed);
+    if ui
+        .checkbox(&mut cl1, "CL1: external 10 MHz reference")
+        .on_hover_text(
+            "Lock the HL2's clock to a 10 MHz reference (a GPS-disciplined oscillator, for example) \
+             connected to its CL1 jack. Leave it off with nothing connected there.",
+        )
+        .changed()
+    {
+        clocks.cl1_ext_10mhz.store(cl1, Ordering::Relaxed);
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        let mut on = clocks.cl2_khz.load(Ordering::Relaxed) != 0;
+        let mut mhz = clocks.cl2_setting_khz.load(Ordering::Relaxed) as f64 / 1000.0;
+        let toggled = ui
+            .checkbox(&mut on, "CL2 output:")
+            .on_hover_text("A clock on the HL2's CL2 jack, at this frequency, for other equipment")
+            .changed();
+        let (lo, hi) = (*radio::HL2_CL2_KHZ_RANGE.start() as f64 / 1000.0, *radio::HL2_CL2_KHZ_RANGE.end() as f64 / 1000.0);
+        let edited = ui
+            .add_enabled(
+                on,
+                egui::DragValue::new(&mut mhz).range(lo..=hi).speed(0.01).max_decimals(3).suffix(" MHz"),
+            )
+            .changed();
+        if toggled || edited {
+            let khz = (mhz * 1000.0).round() as u32;
+            clocks.cl2_setting_khz.store(khz, Ordering::Relaxed);
+            clocks.cl2_khz.store(if on { khz } else { 0 }, Ordering::Relaxed);
+            changed = true;
+        }
+    });
+    ui.separator();
+    changed
+}
+
 /// WFM mode's STEREO/MONO indicator, or why it's silent (the sample rate
 /// is below the 192 kHz broadcast FM needs).
 fn wfm_status_ui(ui: &mut egui::Ui, spectrum: &SpectrumHandle) {
@@ -5500,6 +5548,19 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
             session
                 .hl2_ak4951_codec
                 .store(cfg.hl2_ak4951_codec.unwrap_or(false), Ordering::Relaxed);
+            // HL2 clock jacks -- see radio::Hl2Clock. The sender writes
+            // them at start only if one is on.
+            {
+                let clocks = &session.hl2_io_board;
+                let cl2_khz = cfg
+                    .hl2_cl2_khz
+                    .unwrap_or(HL2_CL2_DEFAULT_KHZ)
+                    .clamp(*radio::HL2_CL2_KHZ_RANGE.start(), *radio::HL2_CL2_KHZ_RANGE.end());
+                clocks.cl1_ext_10mhz.store(cfg.hl2_cl1_ext_10mhz.unwrap_or(false), Ordering::Relaxed);
+                clocks.cl2_setting_khz.store(cl2_khz, Ordering::Relaxed);
+                let on = cfg.hl2_cl2_enabled.unwrap_or(false);
+                clocks.cl2_khz.store(if on { cl2_khz } else { 0 }, Ordering::Relaxed);
+            }
             session
                 .new_pa_board
                 .store(cfg.new_pa_board.unwrap_or(false), Ordering::Relaxed);
@@ -13272,6 +13333,15 @@ impl eframe::App for HpsdrApp {
                                         ui.separator();
                                     }
 
+                                    // HermesLite2's clock jacks (issue #20) -- see
+                                    // radio::Hl2Clock. Apply at once.
+                                    if connected.device.protocol == 1
+                                        && connected.device.board == Boards::HermesLite2
+                                        && hl2_clocks_ui(ui, &connected.session.hl2_io_board)
+                                    {
+                                        settings_changed = true;
+                                    }
+
                                     // Ozy: which boards clock the Atlas bus -- see
                                     // radio::OzyAtlas. Applies at once.
                                     if let Some(atlas) = connected.session.ozy_atlas.clone() {
@@ -16180,6 +16250,15 @@ impl eframe::App for HpsdrApp {
                         ),
                         hl2_ak4951_codec: Some(
                             connected.session.hl2_ak4951_codec.load(std::sync::atomic::Ordering::Relaxed),
+                        ),
+                        hl2_cl1_ext_10mhz: Some(
+                            connected.session.hl2_io_board.cl1_ext_10mhz.load(std::sync::atomic::Ordering::Relaxed),
+                        ),
+                        hl2_cl2_enabled: Some(
+                            connected.session.hl2_io_board.cl2_khz.load(std::sync::atomic::Ordering::Relaxed) != 0,
+                        ),
+                        hl2_cl2_khz: Some(
+                            connected.session.hl2_io_board.cl2_setting_khz.load(std::sync::atomic::Ordering::Relaxed),
                         ),
                         new_pa_board: Some(
                             connected.session.new_pa_board.load(std::sync::atomic::Ordering::Relaxed),

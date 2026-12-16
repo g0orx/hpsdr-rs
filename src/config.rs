@@ -504,6 +504,15 @@ pub struct Config {
     /// set falls back to off, same as the live default.
     #[serde(default)]
     pub hl2_ak4951_codec: Option<bool>,
+    /// HermesLite2 clock jacks (Settings -> RX, issue #20; see
+    /// radio::Hl2Clock): CL1 as an external 10 MHz reference input.
+    #[serde(default)]
+    pub hl2_cl1_ext_10mhz: Option<bool>,
+    /// CL2 as a clock output, and its frequency in kHz (kept while off).
+    #[serde(default)]
+    pub hl2_cl2_enabled: Option<bool>,
+    #[serde(default)]
+    pub hl2_cl2_khz: Option<u32>,
     /// See radio::RadioSession::new_pa_board's doc comment (Settings ->
     /// Antenna, Hermes/Angelia/Orion boards only). Missing/never set
     /// falls back to the "old PA board" default, same as the live
