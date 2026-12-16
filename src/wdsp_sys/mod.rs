@@ -192,7 +192,7 @@ unsafe extern "C" {
         fmin: f64,
         fmax: f64,
         max_w: ::std::os::raw::c_int,
-    );
+    ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
     pub fn Spectrum0(
@@ -208,8 +208,8 @@ unsafe extern "C" {
         disp: ::std::os::raw::c_int,
         ss: ::std::os::raw::c_int,
         LO: ::std::os::raw::c_int,
-        pI: *mut f32,
-        pQ: *mut f32,
+        pI: *mut f64,
+        pQ: *mut f64,
     );
 }
 unsafe extern "C" {
@@ -601,9 +601,6 @@ unsafe extern "C" {
     pub fn SetEXTANBThreshold(id: ::std::os::raw::c_int, thresh: f64);
 }
 unsafe extern "C" {
-    pub fn xanbEXTF(id: ::std::os::raw::c_int, I: *mut f32, Q: *mut f32);
-}
-unsafe extern "C" {
     pub fn create_nobEXT(
         id: ::std::os::raw::c_int,
         run: ::std::os::raw::c_int,
@@ -652,9 +649,6 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn SetEXTNOBThreshold(id: ::std::os::raw::c_int, thresh: f64);
-}
-unsafe extern "C" {
-    pub fn xnobEXTF(id: ::std::os::raw::c_int, I: *mut f32, Q: *mut f32);
 }
 pub const txaMeterType_TXA_MIC_PK: txaMeterType = 0;
 pub const txaMeterType_TXA_MIC_AV: txaMeterType = 1;
