@@ -53,6 +53,13 @@ wherever the desktop sent it: on Raspberry Pi OS to `~/.xsession-errors`,
 on Ubuntu to the journal, seen with
 `journalctl --user -t hpsdr-rs.desktop -b`.)
 
+On older Intel graphics -- Ivy Bridge, Bay Trail and Haswell (3rd and
+4th generation Core, about 2012-2014) -- hpsdr-rs draws with OpenGL:
+the Linux Vulkan driver for them is incomplete (it says so itself,
+"MESA-INTEL: warning: Haswell Vulkan support is incomplete"), and
+hpsdr-rs could stop there without opening its window. To try Vulkan
+anyway, start it with `WGPU_BACKEND=vulkan hpsdr-rs`.
+
 ### On a Raspberry Pi
 
 Use the `arm64` `.deb`. For a Pi still on Debian 11 Bullseye (as on some
