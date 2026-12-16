@@ -1,51 +1,21 @@
-Subject: hpsdr-rs v0.18.1 released
+Subject: hpsdr-rs vX.Y.Z released
 
-hpsdr-rs v0.18.1 is now available.
+hpsdr-rs vX.Y.Z is now available.
 
 Thank you to everyone who has helped test hpsdr-rs and sent feedback:
 reports, logs, recordings and requests, and checking the fixes on your
 own radios. Most of what's in this release started there.
 
-General
-- RX 1, RX 2, ... buttons in every receiver window (RX 1 is the main
-  window) bring that window to the front, for when one is lost behind
-  another, on a small screen or with the main window full screen.
-- Settings: the Spectrum tab is now Display, as it has the UI scale,
-  theme and layout too, and the tabs are in alphabetical order.
-- hpsdr-rs --help lists the command-line options and environment
-  variables, and --version shows the version. An unknown option is now
-  reported instead of silently ignored.
-- Linux: started from the menu, hpsdr-rs now writes a log file,
-  ~/.config/hpsdr-rs/hpsdr-rs.log (the previous run's kept as
-  hpsdr-rs.prev.log), as on Windows.
-
-Receive
-- WFM: broadcast FM, in stereo, for an RTL-SDR (or any receiver)
-  covering 88-108 MHz. Needs a sample rate of 192 kHz or more; a
-  STEREO/MONO indicator shows next to the mode buttons; de-emphasis
-  50 us or 75 us (the Americas) in Settings -> RX.
-- The RX filter's low cut can be set for SSB and digital modes, with a
-  Low cut control beside Filter width, and TCI's rx_filter_band now
-  sets both edges, as Thetis does.
-
-Transmit
-- Steadier transmit timing on Protocol 2, for TX audio that stuttered
-  from a Raspberry Pi 5.
-- No power spike when Tune or Two Tone ends: TX Power now goes back
-  only once the radio has stopped transmitting. An external meter had
-  shown over 100 W for a moment after tuning at about 12 W.
-- Mic Gain goes up to +40 dB (it stopped at +6 dB), for quiet USB and
-  PC microphones, and its dB value is shown beside the slider.
-
-Audio
-- Each audio device is listed once in Settings -> Audio. On Linux a
-  sound card could be listed a dozen times, and picking it could fall
-  back to the system default.
-- Output device "None (radio only)": nothing plays on the computer,
-  for listening on the radio itself with Send RX audio to radio.
+MIDI
+- A MIDI wheel bound to VFO Tune or VFO B Tune now moves by the VFO
+  step, as the mouse wheel does, instead of a fixed 10 Hz. Its
+  Sensitivity is now steps per message.
+- VFO tuning accelerates when the wheel is turned quickly, up to 10
+  steps at a time, and slows to one step when turned slowly (Settings ->
+  MIDI, on by default).
 
 Download (Linux, Raspberry Pi, Windows and macOS):
-  https://github.com/g0orx/hpsdr-rs/releases/tag/v0.18.1
+  https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
 Full release notes are on the same page.
 
 Home page: https://g0orx.github.io/hpsdr-rs/
