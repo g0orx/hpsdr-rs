@@ -1,5 +1,20 @@
 **Thank you to everyone who has helped test hpsdr-rs** and sent feedback: reports, logs, recordings and requests, and checking the fixes on your own radios. Most of what's in this release started there.
 
+## WDSP 2.2.0
+
+hpsdr-rs now uses **WDSP 2.2.0**, Warren Pratt NR0V's latest release of the DSP library behind its receivers and transmitter. Among its improvements:
+
+- **PureSignal** calibrates about three times faster, and copes better with glitches and changes in operating conditions.
+- **SAM** locks to a carrier much faster (about 15 ms), holds it through deep fades, and rejects the unwanted sideband far better.
+- **Narrow-band FM** works as well at 48 kHz as at 192 kHz.
+- **CFC** (continuous frequency compressor) delays the transmit audio by about 35 ms instead of about 160 ms.
+- **Noise reduction** in FM no longer raises the audio by 6 dB when turned on.
+- Many settings are now checked, so a value out of range is refused instead of silencing the audio or stopping the receiver.
+
+**AGC MED and FAST** keep no hang, as before (2.2.0 left that to the program). **LONG and SLOW** now keep their hang after you've used MED or FAST; before, a visit to MED or FAST turned their hang off.
+
+The FFTW wisdom file you already have is kept, so the first start after updating isn't slow.
+
 ## Audio to the radio
 
 For **Settings → RX → Send RX audio to radio**, which plays received audio on the radio's own speaker or headphones:
@@ -19,6 +34,8 @@ For **Settings → RX → Send RX audio to radio**, which plays received audio o
 
 ## Transmit
 
+- **Radio mic on Protocol 1 above 48 kHz**: the radio's mic sends 48,000 samples a second, but Protocol 1 repeats each one with every receive sample, so at 192 kHz four copies of each arrive. hpsdr-rs kept them all, so at 96, 192 or 384 kHz transmit audio from the radio's own mic came out wrong. It now keeps one in every 2, 4 or 8, as piHPSDR does. At 48 kHz nothing changes.
+- **`HPSDR_MIC_TRACE=1`**: prints, once a second, the level of the radio's own mic as it arrives, and the Mic Boost setting and (Protocol 2) the mic bits last sent to the radio. It tells a radio whose mic isn't reaching hpsdr-rs apart from one that is.
 - **ANAN G2: XLR mic input**: **Settings → TX → Radio mic input: 3.5 mm / XLR** chooses which of the G2's mic sockets it uses, as in Thetis and deskHPSDR. It starts on 3.5 mm and is saved with each radio's settings. It applies when TX input is the radio's mic, with the G2 running p2app or hpsdr-rs on its own Raspberry Pi.
 
 ## MIDI

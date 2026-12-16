@@ -6,6 +6,12 @@ Thank you to everyone who has helped test hpsdr-rs and sent feedback:
 reports, logs, recordings and requests, and checking the fixes on your
 own radios. Most of what's in this release started there.
 
+WDSP 2.2.0
+- hpsdr-rs now uses WDSP 2.2.0, Warren Pratt NR0V's latest release:
+  PureSignal calibrates about three times faster, SAM locks much
+  faster and holds through fades, narrow FM works at 48 kHz, and the
+  CFC's transmit delay drops from about 160 ms to 35 ms.
+
 Audio to the radio (Send RX audio to radio)
 - Now in stereo, so Audio Pan works in the radio's headphones, with a
   Swap left and right setting for radios that play them the other way
@@ -20,6 +26,8 @@ Hermes Lite 2
   as in Thetis for the HL2.
 
 Transmit
+- Radio mic on Protocol 1: transmit audio from the radio's own mic was
+  wrong at receive rates above 48 kHz; fixed.
 - ANAN G2: the XLR mic input can be chosen in Settings -> TX (Radio
   mic input: 3.5 mm / XLR).
 
