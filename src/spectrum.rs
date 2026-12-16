@@ -61,6 +61,19 @@ static WATERFALL_RATE: AtomicU32 = AtomicU32::new(DEFAULT_DISPLAY_FPS);
 
 /// Sets the spectrum and waterfall rates (see DISPLAY_FPS_RANGE). Every
 /// running analyzer picks them up on its next block of samples.
+/// WDSP 2.2.0's SetAnalyzer refuses settings outside its ranges and
+/// returns why (0 DISPLAY_OK, -1 bad display number, -2 not created,
+/// -7 a value out of range), leaving the display as it was -- so a
+/// refusal would otherwise show only as a frozen or empty spectrum.
+fn log_set_analyzer_refusal(channel: i32, result: c_int, fft_size: i32, pixels: i32) {
+    if result != 0 {
+        eprintln!(
+            "spectrum: SetAnalyzer(channel={channel}, fft={fft_size}, pixels={pixels}) \
+             refused with {result} (-1 display number, -2 not created, -7 a value out of range)"
+        );
+    }
+}
+
 pub fn set_display_rates(spectrum_fps: u32, waterfall_fps: u32) {
     let clamp = |v: u32| v.clamp(*DISPLAY_FPS_RANGE.start(), *DISPLAY_FPS_RANGE.end());
     SPECTRUM_RATE.store(clamp(spectrum_fps), Ordering::Relaxed);
@@ -1696,7 +1709,7 @@ impl SpectrumAnalyzer {
                 );
 
             let mut flp = [0i32];
-            wdsp::SetAnalyzer(
+            let refused = wdsp::SetAnalyzer(
                 channel,
                 2, // n_pixout: spectrum + waterfall
                 1, // n_fft: not using spur elimination
@@ -1717,6 +1730,7 @@ impl SpectrumAnalyzer {
                 0.0,
                 max_w,
             );
+            log_set_analyzer_refusal(channel, refused, a_fft_size, pixels);
 
             wdsp::SetDisplayDetectorMode(channel, 0, wdsp::DETECTOR_MODE_AVERAGE as c_int);
             wdsp::SetDisplayAverageMode(channel, 0, wdsp::AVERAGE_MODE_LOG_RECURSIVE as c_int);
@@ -1875,7 +1889,7 @@ impl SpectrumAnalyzer {
 
         let mut flp = [0i32];
         unsafe {
-            wdsp::SetAnalyzer(
+            let refused = wdsp::SetAnalyzer(
                 self.channel,
                 2, // n_pixout: spectrum + waterfall
                 1, // n_fft
@@ -1896,6 +1910,7 @@ impl SpectrumAnalyzer {
                 0.0,
                 max_w,
             );
+            log_set_analyzer_refusal(self.channel, refused, a_fft_size, pixels);
             wdsp::SetDisplayDetectorMode(self.channel, 0, wdsp::DETECTOR_MODE_AVERAGE as c_int);
             wdsp::SetDisplayAverageMode(self.channel, 0, wdsp::AVERAGE_MODE_LOG_RECURSIVE as c_int);
             wdsp::SetDisplayDetectorMode(self.channel, 1, wdsp::DETECTOR_MODE_AVERAGE as c_int);
@@ -1979,6 +1994,19 @@ impl SpectrumAnalyzer {
         if self.last_agc != Some(params.agc) {
             unsafe {
                 wdsp::SetRXAAGCMode(self.channel, params.agc as c_int);
+                // MED and FAST have no hang: threshold 100 turns it off,
+                // whatever the Hang setting (applied below, all modes).
+                // WDSP 2.11's SetRXAAGCMode did this itself; 2.2.0 leaves
+                // the threshold alone, so without it our 500 ms Hang
+                // started acting in MED and FAST. LONG and SLOW get the
+                // threshold a new receiver starts with (25) -- in 2.11 a
+                // visit to MED/FAST left their hang off too. Same as
+                // deskHPSDR's rx_set_agc.
+                match params.agc {
+                    Agc::Medium | Agc::Fast => wdsp::SetRXAAGCHangThreshold(self.channel, 100),
+                    Agc::Long | Agc::Slow => wdsp::SetRXAAGCHangThreshold(self.channel, 25),
+                    Agc::Off => {}
+                }
             }
             self.last_agc = Some(params.agc);
         }
