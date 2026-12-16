@@ -228,7 +228,11 @@ enormously in how "chatty" and fine-grained they are:
 
 - **Sensitivity** (default 1.0) -- scales how far each message moves
   the value. Lower it if a light touch moves too far; raise it if
-  turning the control feels sluggish.
+  turning the control feels sluggish. For **VFO Tune** and **VFO B
+  Tune** it's VFO steps per message (the step chosen in the VFO-A step
+  box), landing on multiples of the step, as the mouse wheel does: 1.0 is
+  one step a message, 0.25 a step every fourth message. RIT and XIT move
+  10 Hz times Sensitivity.
 - **Rate limit** (default 25ms for a new binding, in milliseconds) --
   the minimum time between two applied steps from that control. Some
   encoders (especially continuous, no-detent jog wheels) send far more
@@ -243,6 +247,12 @@ enormously in how "chatty" and fine-grained they are:
 
 Both are editable later from the bindings table (click **Edit**) without
 needing to re-learn the control.
+
+**Accelerate VFO tuning when turned quickly**, near the top of Settings
+→ MIDI, is on to start with. Turned slowly, a VFO Tune wheel moves one
+step a message; turned quickly, more at a time, up to 10 steps a message.
+A pause or a change of direction starts again at one step, so slowing
+down to land on a frequency works as without it.
 
 ---
 

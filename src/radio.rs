@@ -199,6 +199,54 @@ pub fn tx_end_trace(msg: impl FnOnce() -> String) {
     }
 }
 
+/// HPSDR_MIC_TRACE=1: once a second, on stderr, the level of the radio's
+/// own mic samples as they arrive (P1 and P2), before anything in
+/// hpsdr-rs touches them, with the mic bits last sent to the radio. REAL
+/// REPORTS (ANAN-8000DLE on P2, and a G2): Mic level didn't move when
+/// Radio Mic Boost was switched on -- this tells the radio not boosting
+/// apart from the meter not showing the radio's mic.
+fn mic_trace(sample: f32) {
+    struct Trace {
+        start: Instant,
+        samples: u64,
+        peak: f32,
+        sum: f64,
+        sum_sq: f64,
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("HPSDR_MIC_TRACE").is_some()) {
+        return;
+    }
+    static TRACE: Mutex<Option<Trace>> = Mutex::new(None);
+    let mut guard = TRACE.lock().unwrap();
+    let t = guard.get_or_insert_with(|| Trace { start: Instant::now(), samples: 0, peak: 0.0, sum: 0.0, sum_sq: 0.0 });
+    t.samples += 1;
+    t.peak = t.peak.max(sample.abs());
+    t.sum += sample as f64;
+    t.sum_sq += sample as f64 * sample as f64;
+    if t.start.elapsed() >= Duration::from_secs(1) {
+        let n = t.samples as f64;
+        let dc = t.sum / n;
+        let rms = (t.sum_sq / n - dc * dc).max(0.0).sqrt();
+        let db = |v: f64| if v > 0.0 { format!("{:.1} dBFS", 20.0 * v.log10()) } else { "silent".to_string() };
+        let bits = P2_MIC_BITS_SENT.load(Ordering::Relaxed);
+        eprintln!(
+            "mic trace: {} samples, peak {}, sound {} rms, dc {:+.4}; Mic Boost setting {}, P2 byte 50 last sent {}",
+            t.samples,
+            db(t.peak as f64),
+            db(rms),
+            dc,
+            if MIC_BOOST.load(Ordering::Relaxed) { "on" } else { "off" },
+            if bits > 0xff { "(none yet)".to_string() } else { format!("0x{bits:02x}") },
+        );
+        *t = Trace { start: Instant::now(), samples: 0, peak: 0.0, sum: 0.0, sum_sq: 0.0 };
+    }
+}
+
+/// P2 TX-specific byte 50 as last sent, for mic_trace; above 0xff until
+/// one has been.
+static P2_MIC_BITS_SENT: AtomicU32 = AtomicU32::new(0x100);
+
 struct TxDrain {
     end: TxEnd,
     keyed: bool,
@@ -6973,6 +7021,7 @@ fn receiver_loop(
     // a connection-wide constant, not something to rediscover per call.
     let mut carry: Vec<u8> = Vec::new();
     let mut frame_synced = false;
+    let mut mic_count: u32 = 0;
     // See parse_iq_stream's fwd_acc/rev_acc doc comment -- smooths raw
     // per-address-cycle forward/reverse power samples across calls,
     // same fix p2_receiver_loop already has for the same class of
@@ -7022,6 +7071,8 @@ fn receiver_loop(
                         &ps_rx_feedback_iq,
                         &ps_tx_feedback_iq,
                         &radio_mic_audio,
+                        p1_mic_divisor(sample_rate.load(Ordering::Relaxed)),
+                        &mut mic_count,
                         diversity_enabled.load(Ordering::Relaxed),
                         &diversity_main_raw_iq,
                         &mut fwd_acc,
@@ -7301,6 +7352,7 @@ fn ozy_receiver_loop(
     let mut buf = [0u8; ozy::EP6_READ_SIZE];
     let mut carry: Vec<u8> = Vec::new();
     let mut frame_synced = false;
+    let mut mic_count: u32 = 0;
     // See parse_iq_stream's fwd_acc/rev_acc doc comment -- smooths raw
     // per-address-cycle forward/reverse power samples across calls,
     // same fix p2_receiver_loop already has for the same class of
@@ -7354,6 +7406,8 @@ fn ozy_receiver_loop(
                     &ps_rx_feedback_iq,
                     &ps_tx_feedback_iq,
                     &radio_mic_audio,
+                    p1_mic_divisor(sample_rate.load(Ordering::Relaxed)),
+                    &mut mic_count,
                     false,
                     &diversity_main_raw_iq,
                     &mut fwd_acc,
@@ -7479,6 +7533,11 @@ fn iq_buffer_capacity_for_rate(sample_rate_hz: u32) -> usize {
 /// client's own persistent parse state. Confirmed working on real
 /// hardware, P1 with PureSignal both off and on.
 #[allow(clippy::too_many_arguments)]
+/// See parse_iq_stream's mic_divisor.
+fn p1_mic_divisor(sample_rate_hz: u32) -> u32 {
+    (sample_rate_hz / 48_000).max(1)
+}
+
 fn parse_iq_stream(
     payload: &[u8],
     receivers: u8,
@@ -7510,6 +7569,14 @@ fn parse_iq_stream(
     ps_rx_feedback_iq: &Arc<Mutex<VecDeque<IqSample>>>,
     ps_tx_feedback_iq: &Arc<Mutex<VecDeque<IqSample>>>,
     radio_mic_audio: &Arc<Mutex<VecDeque<f32>>>,
+    // The radio's mic is 48 kHz, but a mic sample comes with every IQ
+    // sample group: keep one in `mic_divisor` (sample rate / 48000), as
+    // piHPSDR's old_protocol.c ("reduce to 48000"); `mic_count` carries
+    // the position between calls. REAL BUG (found with HPSDR_MIC_TRACE on
+    // an ANAN-100D at 192 kHz: 192,000 mic samples a second): every one
+    // was kept, filling the 48 kHz Radio Mic queue 2-8 times too fast.
+    mic_divisor: u32,
+    mic_count: &mut u32,
     // Diversity: when true, wire 0's samples go to
     // `diversity_main_raw_iq` instead of `buffers[0]` -- the combiner
     // thread (spawned in RadioSession::start) pairs them with wire 1's
@@ -7702,7 +7769,11 @@ fn parse_iq_stream(
             // RadioSession::radio_mic_audio's doc comment.
             let mic_sample = i16::from_be_bytes([frame[b], frame[b + 1]]);
             b += 2;
-            push_audio_sample(radio_mic_audio, mic_sample as f32 / 32767.0, RADIO_MIC_AUDIO_CAPACITY);
+            *mic_count += 1;
+            if *mic_count >= mic_divisor {
+                *mic_count = 0;
+                push_audio_sample(radio_mic_audio, mic_sample as f32 / 32767.0, RADIO_MIC_AUDIO_CAPACITY);
+            }
         }
 
         carry.drain(0..USB_FRAME_SIZE);
@@ -7813,6 +7884,7 @@ fn push_sample(buf: &Arc<Mutex<VecDeque<IqSample>>>, s: IqSample, capacity: usiz
 }
 
 fn push_audio_sample(buf: &Arc<Mutex<VecDeque<f32>>>, s: f32, capacity: usize) {
+    mic_trace(s);
     let mut q = buf.lock().unwrap();
     if q.len() >= capacity {
         q.pop_front();
@@ -8574,6 +8646,7 @@ fn p2_tx_specific_packet(
         b50 |= 0x20;
     }
     p[50] = b50;
+    P2_MIC_BITS_SENT.store(b50 as u32, Ordering::Relaxed);
 
     // BUG FIX: the ADC0/ADC1 step attenuators (bytes 59/58) were never
     // written here at all, staying 0 -- meaning PureSignal's "Feedback
@@ -10596,6 +10669,15 @@ mod tests {
         // Ultra); at 53 dB it's about a fifth of that voltage.
         assert_eq!(drive_byte_for_watts(8.0, DEFAULT_PA_GAIN_DB), 74);
         assert_eq!(drive_byte_for_watts(8.0, default_pa_gain_db(Boards::Saturn)), 14);
+    }
+
+    /// P1's radio mic: one sample kept per sample rate / 48000.
+    #[test]
+    fn p1_mic_divisor_reduces_to_48k() {
+        assert_eq!(p1_mic_divisor(48_000), 1);
+        assert_eq!(p1_mic_divisor(192_000), 4);
+        assert_eq!(p1_mic_divisor(384_000), 8);
+        assert_eq!(p1_mic_divisor(0), 1);
     }
 
     /// The G2's XLR mic input is byte 50 bit 0x20, as deskHPSDR and

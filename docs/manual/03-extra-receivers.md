@@ -113,7 +113,11 @@ Calibration, PureSignal, and Diversity are session-wide, not per-receiver:
   as the main window's RX tab, and its own independent **Output device**
   picker (same device list and fallback behavior as the main window's
   [Audio tab](05-settings-audio.md)) -- so this receiver can play to a
-  different device than the main receiver.
+  different device than the main receiver. **Send audio to radio** mixes
+  this receiver into what the radio plays on its own speaker or
+  headphones, with the main receiver's, at this receiver's Audio gain and
+  Pan; its Mute silences it there too. It needs **Send RX audio to radio**
+  on in the main window's [Settings: RX](15-settings-rx.md#send-rx-audio-to-radio).
 - **Display** -- display range and waterfall palette, same as the main
   window's Display tab (no separate TX range here, since extra receivers
   never transmit).

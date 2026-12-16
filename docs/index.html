@@ -166,7 +166,7 @@ footer a { color: var(--accent); }
       <h2>Transmit</h2>
       <ul class="f">
         <li>Mic audio through WDSP's TX chain with ALC, compressor, TX equalizer and power/SWR/ALC meters. Also works with no local mic (CW, TCI audio, the radio's own mic).</li>
-        <li>Optional 20 dB boost on the radio's own mic input, for a mic with a low output (ANAN and Hermes radios), and Mic gain up to +40 dB for a quiet USB microphone.</li>
+        <li>Optional 20 dB boost on the radio's own mic input, for a mic with a low output (ANAN and Hermes radios), the ANAN G2's XLR mic input, and Mic gain up to +40 dB for a quiet USB microphone.</li>
         <li>TX filter following the RX filter, or with its own edges, as narrow as 100 Hz anywhere in the audio passband.</li>
         <li>PureSignal PA linearisation on both protocols, switchable live.</li>
         <li>9-point PA calibration per band and a TX spectrum. Tune and the two-tone test transmit at their own Tune Power, in watts, whatever TX Power is set to.</li>
@@ -181,10 +181,10 @@ footer a { color: var(--accent); }
       <h2>Station integration</h2>
       <ul class="f">
         <li><strong>TCI</strong> (modelled on Thetis), <strong>rigctl</strong> (Hamlib) and <strong>Kenwood TS-2000 CAT</strong> for WSJT-X, N1MM+, Log4OM and similar. CAT also on up to 3 serial ports for amplifiers.</li>
-        <li>MIDI control surfaces with learn mode and Thetis Midi2Cat import.</li>
+        <li>MIDI control surfaces with learn mode and Thetis Midi2Cat import. A MIDI wheel tunes by the VFO step, faster when turned quickly.</li>
         <li>Raspberry Pi front panels: piHPSDR's Controller 1, 2 V1, 2 V2, the G2 V1 front panel and the G2 Ultra's serial front panel.</li>
-        <li>Open-collector outputs, filter boards (Alex, Apollo, Charly25, N2ADR), per-band RX/TX antennas, HL2 IO board and audio codec add-on.</li>
-        <li>Selectable audio devices, for virtual audio cables, including virtual devices made in PipeWire or PulseAudio on Linux. Or no sound card at all, listening on the radio's own speaker.</li>
+        <li>Open-collector outputs, filter boards (Alex, Apollo, Charly25, N2ADR), per-band RX/TX antennas, HL2 IO board and audio codec add-on, and the HL2's clock jacks (CL1 10 MHz reference in, CL2 clock out).</li>
+        <li>Selectable audio devices, for virtual audio cables, including virtual devices made in PipeWire or PulseAudio on Linux. Or no sound card at all, listening on the radio's own speaker or headphones, in stereo with Audio Pan, and with extra receivers mixed in.</li>
       </ul>
     </section>
 

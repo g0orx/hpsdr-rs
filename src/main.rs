@@ -22238,6 +22238,8 @@ Environment variables:
                             one library, e.g. HPSDR_LOG=eframe=trace.
   HPSDR_TXEND_TRACE=1       Transmit timings: the end of each transmission,
                             and (Protocol 2) a 'tx timing' line a second.
+  HPSDR_MIC_TRACE=1         The level of the radio's own mic, as it arrives,
+                            and the mic bits sent to it, once a second.
 
 Started from the menu, messages go to a log file: on Linux
 ~/.config/hpsdr-rs/hpsdr-rs.log, on Windows %APPDATA%\\hpsdr-rs\\hpsdr-rs.log.
@@ -23119,7 +23121,7 @@ mod command_line_tests {
             assert!(!session_log(None));
         }
         // Every environment variable read outside the tests is listed.
-        for var in ["HPSDR_FORCE_X11", "WGPU_BACKEND", "HPSDR_PRESENT_MODE", "HPSDR_LOG", "HPSDR_TXEND_TRACE"] {
+        for var in ["HPSDR_FORCE_X11", "WGPU_BACKEND", "HPSDR_PRESENT_MODE", "HPSDR_LOG", "HPSDR_TXEND_TRACE", "HPSDR_MIC_TRACE"] {
             assert!(help_text().contains(var), "{var}");
         }
     }

@@ -65,7 +65,8 @@ so use the radio's:
   ([Settings: RX](15-settings-rx.md#send-rx-audio-to-radio)) to hear the
   receiver on the radio's speaker and headphones.
 - **Microphone**: Settings → TX → **TX audio source** → **Radio Mic**
-  ([Settings: TX](17-settings-tx.md#tx-audio-source)). The **Radio Mic
+  ([Settings: TX](17-settings-tx.md#tx-audio-source)), and **Radio mic
+  input** there for the 3.5 mm jack or the XLR socket. The **Radio Mic
   Connector** settings there (PTT on tip or ring, Mic PTT Enabled, Mic
   Bias Enabled) are shown for the G2, as for the other ANAN boards.
 - **TX monitor**: with **Monitor TX Audio** and **Send RX audio to
