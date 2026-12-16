@@ -6,6 +6,19 @@ Thank you to everyone who has helped test hpsdr-rs and sent feedback:
 reports, logs, recordings and requests, and checking the fixes on your
 own radios. Most of what's in this release started there.
 
+Audio to the radio (Send RX audio to radio)
+- Now in stereo, so Audio Pan works in the radio's headphones, with a
+  Swap left and right setting for radios that play them the other way
+  round.
+- Extra receivers can be sent to the radio too, mixed with the main
+  receiver: pan one to each ear to hear both.
+- Mute now silences the audio sent to the radio as well.
+
+Hermes Lite 2
+- HL2 clocks (Settings -> RX): CL1 as an external 10 MHz reference
+  input, and CL2 as a clock output at a frequency you set (1-200 MHz),
+  as in Thetis for the HL2.
+
 Transmit
 - ANAN G2: the XLR mic input can be chosen in Settings -> TX (Radio
   mic input: 3.5 mm / XLR).
