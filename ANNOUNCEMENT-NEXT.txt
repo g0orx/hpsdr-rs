@@ -39,6 +39,11 @@ MIDI
   steps at a time, and slows to one step when turned slowly (Settings ->
   MIDI, on by default).
 
+Linux
+- On older Intel graphics (Ivy Bridge, Bay Trail, Haswell), hpsdr-rs
+  now draws with OpenGL by itself: their Vulkan driver is incomplete,
+  and hpsdr-rs could stop at start without opening its window.
+
 Download (Linux, Raspberry Pi, Windows and macOS):
   https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
 Full release notes are on the same page.

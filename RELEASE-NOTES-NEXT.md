@@ -42,3 +42,7 @@ For **Settings → RX → Send RX audio to radio**, which plays received audio o
 
 - **VFO tuning follows the VFO step**: a MIDI wheel bound to **VFO Tune** or **VFO B Tune** now moves by the VFO step (the VFO-A step box), landing on multiples of it, as the mouse wheel and a front-panel controller's VFO knob do. Before, it moved a fixed 10 Hz a message whatever the step. **Sensitivity** on these bindings is now VFO steps per message (1.0, one step); below 1, fractions carry over (0.25 is a step every fourth message). If you lowered Sensitivity to tame a jog wheel, you may want a smaller VFO step or a different Sensitivity now.
 - **Tuning accelerates when the wheel is turned quickly**: one step a message when turned slowly, rising to 10 steps a message when turned fast, and back to one step after a pause or a change of direction, so landing on a frequency works as before. **Settings → MIDI → Accelerate VFO tuning when turned quickly**, on by default.
+
+## Linux
+
+- **Older Intel graphics**: on Ivy Bridge, Bay Trail and Haswell graphics (3rd and 4th generation Core, about 2012-2014), hpsdr-rs now draws with OpenGL by itself. Their Linux Vulkan driver is incomplete (it says so: "MESA-INTEL: warning: Haswell Vulkan support is incomplete"), and hpsdr-rs could stop there without opening its window. If you set `WGPU_BACKEND=gl` to get round this, it's no longer needed; `WGPU_BACKEND=vulkan` still tries Vulkan.
