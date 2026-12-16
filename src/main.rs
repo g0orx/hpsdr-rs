@@ -22122,15 +22122,60 @@ pub(crate) fn running_on_wayland() -> bool {
 /// readable, whatever the present mode (fifo, mailbox); WGPU_BACKEND=gl
 /// drew them perfectly -- as other egui programs drawing with OpenGL on
 /// the same desktop already did. WGPU_BACKEND=vulkan still chooses Vulkan.
+///
+/// Likewise OpenGL only on Intel graphics whose Vulkan driver Mesa calls
+/// incomplete (see has_incomplete_intel_vulkan). REAL REPORT (2026-12,
+/// Linux Mint, Haswell): "MESA-INTEL: warning: Haswell Vulkan support is
+/// incomplete", then nothing -- the log stopped there and no window came
+/// up. CONFIRMED: WGPU_BACKEND=gl fixed it.
 fn wgpu_backends() -> eframe::wgpu::Backends {
     use eframe::wgpu::Backends;
     Backends::from_env().unwrap_or(if cfg!(windows) {
         Backends::DX12 | Backends::GL
-    } else if is_raspberry_pi() {
+    } else if is_raspberry_pi() || has_incomplete_intel_vulkan() {
         Backends::GL
     } else {
         Backends::PRIMARY | Backends::GL
     })
+}
+
+/// A graphics card that Mesa drives with its older Intel Vulkan driver
+/// (hasvk) and warns "Vulkan support is incomplete" for: Ivy Bridge, Bay
+/// Trail and Haswell (Broadwell and later are fully supported). Read from
+/// each card's PCI vendor and device ID in sysfs, so nothing graphical is
+/// started to find out.
+fn has_incomplete_intel_vulkan() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    let read_id = |path: std::path::PathBuf| {
+        let text = std::fs::read_to_string(path).ok()?;
+        u16::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // card0, card1 ... (card1-DP-1 and the like are its connectors).
+        if !(name.starts_with("card") && name[4..].chars().all(|c| c.is_ascii_digit()) && name.len() > 4) {
+            return false;
+        }
+        let device = entry.path().join("device");
+        read_id(device.join("vendor")) == Some(0x8086)
+            && read_id(device.join("device")).is_some_and(is_intel_gen7_gpu)
+    })
+}
+
+/// Intel PCI device IDs of Ivy Bridge, Bay Trail and Haswell graphics, as
+/// Mesa's own ID lists.
+fn is_intel_gen7_gpu(id: u16) -> bool {
+    const IVY_BRIDGE_AND_BAY_TRAIL: [u16; 11] =
+        [0x0152, 0x0156, 0x015a, 0x0162, 0x0166, 0x016a, 0x0155, 0x0157, 0x0f31, 0x0f32, 0x0f33];
+    // Haswell: 0x04xx, 0x0axx, 0x0cxx and 0x0dxx, GT1-GT3 (xx below 0x30).
+    let haswell = matches!(id >> 8, 0x04 | 0x0a | 0x0c | 0x0d) && (id & 0xff) < 0x30;
+    haswell || IVY_BRIDGE_AND_BAY_TRAIL.contains(&id)
 }
 
 /// Running on a Raspberry Pi (its device tree's model says so).
@@ -22468,6 +22513,19 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Mesa's "Vulkan support is incomplete" Intel GPUs, and not their
+    /// neighbours (Sandy Bridge has no Vulkan; Broadwell, Broxton and
+    /// Skylake are fully supported).
+    #[test]
+    fn incomplete_intel_vulkan_ids() {
+        for id in [0x0416, 0x0412, 0x0a16, 0x0a2e, 0x0d22, 0x0c06, 0x0166, 0x0152, 0x0f31, 0x0155] {
+            assert!(is_intel_gen7_gpu(id), "{id:#06x}");
+        }
+        for id in [0x0102, 0x0126, 0x1616, 0x0a84, 0x1912, 0x3e92, 0x9a49] {
+            assert!(!is_intel_gen7_gpu(id), "{id:#06x}");
+        }
+    }
+
     use super::*;
 
     /// Steps of a MIDI wheel turned at `per_second` messages a second.
