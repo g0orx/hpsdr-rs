@@ -3581,6 +3581,19 @@ struct ExtraReceiver {
     /// a saved VB-Cable selection on a machine that doesn't have it
     /// installed) falls back to the default rather than erroring.
     audio_output_device: Option<String>,
+    /// This receiver's audio for the radio's own audio output, filled by
+    /// its SpectrumHandle and mixed in by the main receiver while
+    /// `send_audio_to_radio` is on -- see spectrum::RadioAudioMix.
+    /// Kept so a sample rate change's new SpectrumHandle fills the same
+    /// queue.
+    radio_audio: spectrum::RadioAudioQueue,
+    /// Settings: "Send audio to radio".
+    send_audio_to_radio: Arc<std::sync::atomic::AtomicBool>,
+    /// RadioSession::send_rx_audio_to_radio (Settings -> RX in the main
+    /// window), which has to be on for anything to reach the radio.
+    session_sends_audio_to_radio: Arc<std::sync::atomic::AtomicBool>,
+    /// Takes this receiver out of the mix when it closes.
+    _radio_audio_mix_entry: spectrum::RadioAudioMixEntry,
     waterfall_texture: Option<egui::TextureHandle>,
     /// (SpectrumDisplay::revision, palette, db_low, db_high,
     /// waterfall_display_rows) the waterfall texture was last built
@@ -5576,6 +5589,10 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
             session.mic_ptt_on_tip.store(cfg.mic_ptt_on_tip.unwrap_or(false), Ordering::Relaxed);
             radio::MIC_BOOST.store(cfg.mic_boost.unwrap_or(false), Ordering::Relaxed);
             radio::MIC_XLR.store(cfg.mic_xlr.unwrap_or(false), Ordering::Relaxed);
+            radio::RADIO_AUDIO_SWAP.store(
+                cfg.radio_audio_swap.unwrap_or_else(|| radio::default_radio_audio_swap(device.board, device.protocol)),
+                Ordering::Relaxed,
+            );
             let spectrum = SpectrumHandle::start(
                 0,
                 Arc::clone(&session.iq_buffers[0]),
@@ -5585,6 +5602,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 Arc::clone(&session.tx_end.radio_keyed),
                 Arc::clone(&session.mute_local_audio_for_tci),
             );
+            spectrum.set_radio_audio_mix(Arc::clone(&session.radio_audio_mix));
             let audio_output_device = cfg.audio_output_device.clone();
             let sidetone_tone = Arc::new(audio::SidetoneTone::default());
             let audio_output = if audio_output_off(audio_output_device.as_deref()) {
@@ -13416,6 +13434,25 @@ impl eframe::App for HpsdrApp {
                                                 .store(send_rx_audio, Ordering::Relaxed);
                                             settings_changed = true;
                                         }
+                                        if send_rx_audio {
+                                            let mut swap = radio::RADIO_AUDIO_SWAP.load(Ordering::Relaxed);
+                                            ui.indent("radio_audio_swap", |ui| {
+                                                if ui
+                                                    .checkbox(&mut swap, "Swap left and right")
+                                                    .on_hover_text(
+                                                        "Send the right channel first. Some radios play the two \
+                                                         channels the other way round; this starts as Thetis \
+                                                         does (on for Protocol 2 radios other than Hermes, \
+                                                         ANAN-10 and ANAN-100). If Audio Pan comes out reversed \
+                                                         in the radio's headphones, change it."
+                                                    )
+                                                    .changed()
+                                                {
+                                                    radio::RADIO_AUDIO_SWAP.store(swap, Ordering::Relaxed);
+                                                    settings_changed = true;
+                                                }
+                                            });
+                                        }
                                         // See radio::RadioSession::hl2_ak4951_codec's doc
                                         // comment. HermesLite2 + Protocol 1 only -- the
                                         // add-on board it declares doesn't exist for the
@@ -16008,6 +16045,9 @@ impl eframe::App for HpsdrApp {
                                 width_hz: rx.spectrum.width_hz(),
                                 gain: rx.spectrum.gain(),
                                 audio_output_device: rx.audio_output_device.clone(),
+                                send_audio_to_radio: Some(
+                                    rx.send_audio_to_radio.load(std::sync::atomic::Ordering::Relaxed),
+                                ),
                                 agc: rx.spectrum.agc(),
                                 agc_attack_ms: agc_params.agc_attack_ms,
                                 agc_decay_ms: agc_params.agc_decay_ms,
@@ -16277,6 +16317,7 @@ impl eframe::App for HpsdrApp {
                         ),
                         mic_boost: Some(radio::MIC_BOOST.load(std::sync::atomic::Ordering::Relaxed)),
                         mic_xlr: Some(radio::MIC_XLR.load(std::sync::atomic::Ordering::Relaxed)),
+                        radio_audio_swap: Some(radio::RADIO_AUDIO_SWAP.load(std::sync::atomic::Ordering::Relaxed)),
                         window_geometry: self.main_window_geometry,
                         ctun: Some(connected.ctun),
                         ctun_frequency_hz: Some(connected.ctun_frequency_hz),
@@ -19111,15 +19152,16 @@ fn pan_slider(ui: &mut egui::Ui, scroll_accum: &mut f32, spectrum: &SpectrumHand
     }
 }
 
-/// Mute, next to Audio gain: silences the speakers without touching the
-/// gain, so unmuting comes back at the same level. Record, TCI and the
-/// rest still get the audio (see spectrum::DemodParams::muted). True when
+/// Mute, next to Audio gain: silences the speakers (and the radio's own
+/// audio output, when RX audio is sent to it) without touching the gain,
+/// so unmuting comes back at the same level. Record, TCI and the rest
+/// still get the audio (see spectrum::DemodParams::muted). True when
 /// clicked, so the caller saves it: it's kept across restarts.
 fn mute_button(ui: &mut egui::Ui, spectrum: &SpectrumHandle) -> bool {
     let muted = spectrum.muted();
     let button = egui::Button::selectable(muted, "Mute");
     let button = if muted { button.fill(egui::Color32::from_rgb(170, 40, 40)) } else { button };
-    let clicked = ui.add(button).on_hover_text("Silence the speakers. Recording and TCI carry on.").clicked();
+    let clicked = ui.add(button).on_hover_text("Silence the speakers, and the radio's audio output when RX audio is sent to it. Recording and TCI carry on.").clicked();
     if clicked {
         spectrum.set_muted(!muted);
     }
@@ -20795,6 +20837,25 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
                 rx.audio_output.as_ref().map(|o| (o.device(), o.fell_back())),
                 true,
             );
+
+            // See spectrum::RadioAudioMix.
+            let mut to_radio = rx.send_audio_to_radio.load(Ordering::Relaxed);
+            if ui
+                .checkbox(&mut to_radio, "Send audio to radio")
+                .on_hover_text(
+                    "Mix this receiver's audio into what the radio plays on its own speaker or \
+                     headphones, with the main receiver's, at this receiver's Audio gain; its Mute \
+                     silences it there too. Needs Send RX audio to radio on in the main window's \
+                     Settings -> RX.",
+                )
+                .changed()
+            {
+                rx.send_audio_to_radio.store(to_radio, Ordering::Relaxed);
+                rx.settings_dirty.store(true, Ordering::Relaxed);
+            }
+            if to_radio && !rx.session_sends_audio_to_radio.load(Ordering::Relaxed) {
+                ui.weak("Send RX audio to radio is off in the main window's Settings -> RX, so nothing is sent.");
+            }
         }
 
         SettingsTab::Spectrum => {
@@ -21247,11 +21308,17 @@ fn spawn_extra_receiver(
     let rate_val = rate_arc.load(Ordering::Relaxed);
 
     let iq_buffer = Arc::clone(&session.iq_buffers[idx]);
+    // See ExtraReceiver::radio_audio.
+    let radio_audio = Arc::new(Mutex::new(VecDeque::new()));
+    let send_audio_to_radio =
+        Arc::new(std::sync::atomic::AtomicBool::new(saved.and_then(|s| s.send_audio_to_radio).unwrap_or(false)));
+    let radio_audio_mix_entry =
+        session.radio_audio_mix.add(idx, Arc::clone(&radio_audio), Arc::clone(&send_audio_to_radio));
     let spectrum = SpectrumHandle::start(
         idx as i32,
         Arc::clone(&iq_buffer),
         rate_val as i32,
-        None,
+        Some(Arc::clone(&radio_audio)),
         Arc::clone(&session.mox),
         Arc::clone(&session.tx_end.radio_keyed),
         Arc::clone(&session.mute_local_audio_for_tci),
@@ -21327,6 +21394,10 @@ fn spawn_extra_receiver(
         spectrum,
         audio_output,
         audio_output_device,
+        radio_audio,
+        send_audio_to_radio,
+        session_sends_audio_to_radio: Arc::clone(&session.send_rx_audio_to_radio),
+        _radio_audio_mix_entry: radio_audio_mix_entry,
         waterfall_texture: None,
         waterfall_signature: None,
         waterfall_display_rows: spectrum::WATERFALL_HISTORY,
@@ -21493,6 +21564,7 @@ fn change_sample_rate(connected: &mut ConnectedState, new_rate: u32) {
         Arc::clone(&connected.session.mute_local_audio_for_tci),
         connected.spectrum.recorder.clone(),
     );
+    spectrum.set_radio_audio_mix(Arc::clone(&connected.session.radio_audio_mix));
     spectrum.set_mode(mode);
     spectrum.set_width_hz(width_hz);
     spectrum.set_low_cut_hz(connected.spectrum.low_cut_hz());
@@ -21718,7 +21790,7 @@ fn change_extra_receiver_sample_rate(rx: &mut ExtraReceiver, new_rate: u32) {
         rx.ddc_index as i32,
         Arc::clone(&rx.iq_buffer),
         new_rate as i32,
-        None,
+        Some(Arc::clone(&rx.radio_audio)),
         Arc::clone(&rx.mox),
         Arc::clone(&rx.radio_keyed),
         Arc::clone(&rx.mute_local_audio_for_tci),

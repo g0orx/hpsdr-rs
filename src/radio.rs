@@ -782,6 +782,41 @@ pub static MIC_BOOST: AtomicBool = AtomicBool::new(false);
 /// network.h names the bit mic_xlr); both offer it for the G2 only.
 pub static MIC_XLR: AtomicBool = AtomicBool::new(false);
 
+/// Send RX audio to radio: right first, then left (Settings -> RX "Swap
+/// left and right"; default_radio_audio_swap). REAL REPORTS: Audio Pan
+/// came out reversed in an ANAN-8000DLE's headphones on P2 when sent left
+/// first, as deskHPSDR and piHPSDR do, and correct on an ANAN-100D on P1.
+pub static RADIO_AUDIO_SWAP: AtomicBool = AtomicBool::new(false);
+
+/// RADIO_AUDIO_SWAP until the operator sets it, as Thetis: its audio
+/// buffer reaches the network code right first, which it swaps for every
+/// radio on P1 ("swap L & R audio; firmware bug fix", networkproto1.c)
+/// and, on P2, only for the Hermes-class radios (clsHardwareSpecific.cs's
+/// LRAudioSwap(1): Hermes, ANAN-10/10E/100/100B). So right goes first on
+/// P2 for every other radio -- matching both reports.
+pub fn default_radio_audio_swap(board: Boards, protocol: u8) -> bool {
+    protocol == 2 && !matches!(board, Boards::Metis | Boards::Hermes | Boards::Hermes2 | Boards::HermesLite | Boards::HermesLite2)
+}
+
+#[cfg(test)]
+mod radio_audio_swap_tests {
+    use super::*;
+
+    /// As Thetis, and the two real radios: the 8000DLE on P2 swapped, the
+    /// 100D on P1 not.
+    #[test]
+    fn swap_defaults_follow_thetis() {
+        assert!(default_radio_audio_swap(Boards::Orion2, 2), "8000DLE, P2");
+        assert!(!default_radio_audio_swap(Boards::Angelia, 1), "100D, P1");
+        assert!(default_radio_audio_swap(Boards::Angelia, 2));
+        assert!(default_radio_audio_swap(Boards::Saturn, 2));
+        assert!(!default_radio_audio_swap(Boards::Hermes, 2));
+        assert!(!default_radio_audio_swap(Boards::Hermes2, 2));
+        assert!(!default_radio_audio_swap(Boards::Orion2, 1));
+        assert!(!default_radio_audio_swap(Boards::HermesLite2, 1));
+    }
+}
+
 /// Whether MIC_XLR applies: the G2 (Saturn), the one board with an XLR
 /// mic input.
 pub fn has_mic_xlr(board: Boards) -> bool {
@@ -1314,9 +1349,9 @@ pub struct RadioSession {
     /// labels). Standard boards only. P1: command 4's C1 bit 0x10. P2:
     /// TX-specific packet byte 50 bit 0x08.
     pub mic_ptt_on_tip: Arc<AtomicBool>,
-    /// Locally-demodulated audio for the MAIN receiver only (not extra
-    /// receivers -- the radio has exactly one local audio output,
-    /// matching piHPSDR's "active receiver" concept), fed directly by
+    /// Locally-demodulated audio for the radio's own audio output: the
+    /// main receiver's, with any extra receivers sent to the radio mixed
+    /// in (radio_audio_mix -- the radio has one audio output), fed directly by
     /// spectrum.rs's analyzer thread (see SpectrumHandle::start's
     /// `rx_audio_to_radio` parameter) whenever this session's main
     /// SpectrumHandle was built with it wired up. Consumed by P1's
@@ -1328,7 +1363,7 @@ pub struct RadioSession {
     /// `send_rx_audio_to_radio` below (the queue is capacity-bounded,
     /// drop-oldest, so leaving it unread when the feature is off just
     /// means it sits idle) -- only whether it's actually SENT is gated.
-    pub rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    pub rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     /// Live toggle for streaming rx_audio_to_radio back to the radio's
     /// own local audio output (Settings -> RX -- "Send RX audio to
     /// radio"). Default off: most setups have no use for a radio-side
@@ -1340,6 +1375,9 @@ pub struct RadioSession {
     /// no such restriction at all (separate UDP stream, doesn't share
     /// bytes with anything else).
     pub send_rx_audio_to_radio: Arc<AtomicBool>,
+    /// Extra receivers' audio mixed into rx_audio_to_radio by the main
+    /// receiver -- see spectrum::RadioAudioMix.
+    pub radio_audio_mix: Arc<crate::spectrum::RadioAudioMix>,
     /// Live toggle (Settings -> RX, HermesLite2 + Protocol 1 only --
     /// "HL2+ Audio Codec (AK4951)") declaring that a real add-on board
     /// (an AK4951 codec providing PHONES/MIC/KEY jacks, emulating a
@@ -2272,7 +2310,7 @@ fn start_protocol1(
     tx_fifo_overrun: Arc<AtomicBool>,
     ps_rx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
     ps_tx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     send_rx_audio_to_radio: Arc<AtomicBool>,
     // See RadioSession::hl2_ak4951_codec's doc comment.
     hl2_ak4951_codec: Arc<AtomicBool>,
@@ -2653,6 +2691,7 @@ fn start_protocol1(
         tci_tx_gain,
         rx_audio_to_radio,
         send_rx_audio_to_radio,
+        radio_audio_mix: Arc::default(),
         hl2_ak4951_codec,
         new_pa_board,
         filter_board,
@@ -2768,7 +2807,7 @@ fn start_protocol1_ozy_usb(
     tx_fifo_overrun: Arc<AtomicBool>,
     ps_rx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
     ps_tx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     send_rx_audio_to_radio: Arc<AtomicBool>,
     // See RadioSession::hl2_ak4951_codec's doc comment.
     hl2_ak4951_codec: Arc<AtomicBool>,
@@ -3021,6 +3060,7 @@ fn start_protocol1_ozy_usb(
         tci_tx_gain,
         rx_audio_to_radio,
         send_rx_audio_to_radio,
+        radio_audio_mix: Arc::default(),
         hl2_ak4951_codec,
         new_pa_board,
         filter_board,
@@ -3132,7 +3172,7 @@ fn start_rx888_usb(
     tx_fifo_overrun: Arc<AtomicBool>,
     ps_rx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
     ps_tx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     send_rx_audio_to_radio: Arc<AtomicBool>,
     hl2_ak4951_codec: Arc<AtomicBool>,
     new_pa_board: Arc<AtomicBool>,
@@ -3302,6 +3342,7 @@ fn start_rx888_usb(
         tci_tx_gain,
         rx_audio_to_radio,
         send_rx_audio_to_radio,
+        radio_audio_mix: Arc::default(),
         hl2_ak4951_codec,
         new_pa_board,
         filter_board,
@@ -3397,7 +3438,7 @@ fn start_usb_dongle(
     tx_fifo_overrun: Arc<AtomicBool>,
     ps_rx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
     ps_tx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     send_rx_audio_to_radio: Arc<AtomicBool>,
     hl2_ak4951_codec: Arc<AtomicBool>,
     new_pa_board: Arc<AtomicBool>,
@@ -3550,6 +3591,7 @@ fn start_usb_dongle(
         tci_tx_gain,
         rx_audio_to_radio,
         send_rx_audio_to_radio,
+        radio_audio_mix: Arc::default(),
         hl2_ak4951_codec,
         new_pa_board,
         filter_board,
@@ -4760,8 +4802,9 @@ struct RxAudioPacer {
     /// add up to a whole sample yet isn't lost between them. Position
     /// within the interpolation interval between `prev` and `next`.
     frac: f64,
-    prev: f32,
-    next: f32,
+    /// (left, right) -- see spectrum::RadioAudioQueue.
+    prev: (f32, f32),
+    next: (f32, f32),
 }
 
 /// One full P1 packet's audio-carrying capacity: 2 USB frames x 63
@@ -4773,7 +4816,7 @@ const PACKET_SLOT_COUNT: f64 = 126.0;
 
 impl RxAudioPacer {
     fn new() -> Self {
-        Self { last_tick: Instant::now(), frac: 0.0, prev: 0.0, next: 0.0 }
+        Self { last_tick: Instant::now(), frac: 0.0, prev: (0.0, 0.0), next: (0.0, 0.0) }
     }
 
     /// Call exactly ONCE per packet (not once per frame -- see this
@@ -4863,19 +4906,25 @@ impl TxIqPacer {
 /// whole-buffer-at-once one.
 fn fill_rx_audio_payload(
     frame: &mut [u8; USB_FRAME_SIZE],
-    rx_audio: &Mutex<VecDeque<f32>>,
+    rx_audio: &Mutex<VecDeque<(f32, f32)>>,
     pacer: &mut RxAudioPacer,
     per_slot_advance: f64,
+    // See RADIO_AUDIO_SWAP.
+    swap: bool,
 ) {
     let mut buf = rx_audio.lock().unwrap();
     let mut b = HEADER_SIZE;
     while b + 8 <= USB_FRAME_SIZE {
-        let interpolated = pacer.prev + (pacer.next - pacer.prev) * pacer.frac as f32;
-        let s = (interpolated.clamp(-1.0, 1.0) * 32767.0) as i16;
-        frame[b] = (s >> 8) as u8;
-        frame[b + 1] = s as u8;
-        frame[b + 2] = (s >> 8) as u8;
-        frame[b + 3] = s as u8;
+        let t = pacer.frac as f32;
+        let left = pacer.prev.0 + (pacer.next.0 - pacer.prev.0) * t;
+        let right = pacer.prev.1 + (pacer.next.1 - pacer.prev.1) * t;
+        let (left, right) = if swap { (right, left) } else { (left, right) };
+        let l = (left.clamp(-1.0, 1.0) * 32767.0) as i16;
+        let r = (right.clamp(-1.0, 1.0) * 32767.0) as i16;
+        frame[b] = (l >> 8) as u8;
+        frame[b + 1] = l as u8;
+        frame[b + 2] = (r >> 8) as u8;
+        frame[b + 3] = r as u8;
         frame[b + 4] = 0;
         frame[b + 5] = 0;
         frame[b + 6] = 0;
@@ -5106,7 +5155,7 @@ fn p1_send_preconfig_and_start(
             &mut dummy_tx_iq_pacer,
             1.0, // tx_iq_slots_per_sample: irrelevant, mox is false below so fill_tx_payload never runs
             puresignal_enabled,
-            tx_iq, // send_rx_audio is false below, so this is never actually read -- reusing tx_iq's Mutex just to satisfy the type, not a real audio source
+            &Mutex::new(VecDeque::new()), // send_rx_audio is false below, so this is never read
             false, // send_rx_audio: never during startup config, nothing keyed yet
             &mut dummy_rx_audio_pacer,
             mic_ptt_enabled,
@@ -5539,7 +5588,7 @@ fn p1_build_packet(
     // PureSignal: command 10 (0x24)'s C2 bit 0x40 -- see that command's
     // own doc comment below for what it does and why it matters.
     puresignal_enabled: bool,
-    rx_audio: &Mutex<VecDeque<f32>>,
+    rx_audio: &Mutex<VecDeque<(f32, f32)>>,
     // Already resolved by the caller (not mox_on, not is_hermes_lite,
     // and the live setting itself) -- see
     // RadioSession::send_rx_audio_to_radio's doc comment.
@@ -6225,8 +6274,9 @@ fn p1_build_packet(
         // calls below -- see its own doc comment for why measuring
         // separately per frame was a real, confirmed bug.
         let per_slot_advance = rx_audio_pacer.tick();
-        fill_rx_audio_payload(&mut frame0, rx_audio, rx_audio_pacer, per_slot_advance);
-        fill_rx_audio_payload(&mut frame1, rx_audio, rx_audio_pacer, per_slot_advance);
+        let swap = RADIO_AUDIO_SWAP.load(Ordering::Relaxed);
+        fill_rx_audio_payload(&mut frame0, rx_audio, rx_audio_pacer, per_slot_advance, swap);
+        fill_rx_audio_payload(&mut frame1, rx_audio, rx_audio_pacer, per_slot_advance, swap);
     }
 
     packet[HEADER_SIZE..HEADER_SIZE + USB_FRAME_SIZE].copy_from_slice(&frame0);
@@ -6293,7 +6343,7 @@ fn sender_loop(
     // above, as an independent check (own last-seen value, own replay
     // call) -- see the main loop body below.
     puresignal_enabled: Arc<AtomicBool>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     send_rx_audio_to_radio: Arc<AtomicBool>,
     // See RadioSession::hl2_ak4951_codec's doc comment.
     hl2_ak4951_codec: Arc<AtomicBool>,
@@ -6734,19 +6784,23 @@ fn pace_audio(socket: &P2Socket, next_send: &mut Instant, interval: Duration, st
     }
 }
 
-fn p2_audio_packet(seq: u32, rx_audio: &Mutex<VecDeque<f32>>) -> [u8; P2_AUDIO_PACKET_SIZE] {
+fn p2_audio_packet(seq: u32, rx_audio: &Mutex<VecDeque<(f32, f32)>>, swap: bool) -> [u8; P2_AUDIO_PACKET_SIZE] {
     let mut p = [0u8; P2_AUDIO_PACKET_SIZE];
     p[0..4].copy_from_slice(&seq.to_be_bytes());
 
     let mut buf = rx_audio.lock().unwrap();
     let mut b = 4;
     for _ in 0..P2_AUDIO_SAMPLES_PER_FRAME {
-        let sample = buf.pop_front().unwrap_or(0.0);
-        let s = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
-        p[b] = (s >> 8) as u8;
-        p[b + 1] = s as u8;
-        p[b + 2] = (s >> 8) as u8;
-        p[b + 3] = s as u8;
+        // Left, then right, as piHPSDR's new_protocol.c.
+        let (left, right) = buf.pop_front().unwrap_or((0.0, 0.0));
+        // See RADIO_AUDIO_SWAP.
+        let (left, right) = if swap { (right, left) } else { (left, right) };
+        let l = (left.clamp(-1.0, 1.0) * 32767.0) as i16;
+        let r = (right.clamp(-1.0, 1.0) * 32767.0) as i16;
+        p[b] = (l >> 8) as u8;
+        p[b + 1] = l as u8;
+        p[b + 2] = (r >> 8) as u8;
+        p[b + 3] = r as u8;
         b += 4;
     }
     p
@@ -6790,7 +6844,7 @@ fn p2_rx_audio_loop(
     radio_ip: std::net::IpAddr,
     mox: Arc<AtomicBool>,
     send_rx_audio_to_radio: Arc<AtomicBool>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     cw_mode_active: Arc<AtomicBool>,
     // See RadioSession::powered: nothing is sent while off.
     powered: Arc<AtomicBool>,
@@ -6867,7 +6921,7 @@ fn p2_rx_audio_loop(
             }
         }
 
-        let packet = p2_audio_packet(seq, &rx_audio_to_radio);
+        let packet = p2_audio_packet(seq, &rx_audio_to_radio, RADIO_AUDIO_SWAP.load(Ordering::Relaxed));
         if let Err(e) = socket.send_to(&packet, (radio_ip, P2_AUDIO_PORT)) {
             eprintln!("radio: RX audio socket.send_to failed, stopping RX audio streaming: {e}");
             return; // socket closed or radio gone; stop this thread
@@ -7075,7 +7129,7 @@ fn ozy_sender_loop(
     num_adcs: u8,
     adc: Arc<AtomicU32>,
     extra_adcs: Vec<Arc<AtomicU32>>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     send_rx_audio_to_radio: Arc<AtomicBool>,
     mic_ptt_enabled: Arc<AtomicBool>,
     mic_bias_enabled: Arc<AtomicBool>,
@@ -7818,7 +7872,7 @@ fn start_protocol2(
     tx_fifo_overrun: Arc<AtomicBool>,
     ps_rx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
     ps_tx_feedback_iq: Arc<Mutex<VecDeque<IqSample>>>,
-    rx_audio_to_radio: Arc<Mutex<VecDeque<f32>>>,
+    rx_audio_to_radio: crate::spectrum::RadioAudioQueue,
     send_rx_audio_to_radio: Arc<AtomicBool>,
     // See RadioSession::hl2_ak4951_codec's doc comment.
     hl2_ak4951_codec: Arc<AtomicBool>,
@@ -8180,6 +8234,7 @@ fn start_protocol2(
         tci_tx_gain,
         rx_audio_to_radio,
         send_rx_audio_to_radio,
+        radio_audio_mix: Arc::default(),
         hl2_ak4951_codec,
         new_pa_board,
         filter_board,
@@ -9780,7 +9835,7 @@ const P2_MIC_SAMPLES_PER_FRAME: usize = 64;
 /// source all on.
 pub struct RadioMicMonitor {
     /// RadioSession::rx_audio_to_radio.
-    pub queue: Arc<Mutex<VecDeque<f32>>>,
+    pub queue: crate::spectrum::RadioAudioQueue,
     /// RadioSession::mox: monitored only while transmitting.
     pub mox: Arc<AtomicBool>,
     /// Monitor TX Audio's volume, linear.
@@ -9827,7 +9882,7 @@ fn p2_parse_mic_packet(packet: &[u8], radio_mic_audio: &Arc<Mutex<VecDeque<f32>>
             if q.len() >= RX_AUDIO_TO_RADIO_CAPACITY {
                 q.pop_front();
             }
-            q.push_back(s * gain);
+            q.push_back((s * gain, s * gain));
         }
     }
 }
@@ -10654,15 +10709,15 @@ mod tests {
     /// makes this robust regardless.
     #[test]
     fn rx_audio_pacer_holds_flat_within_half_a_real_sample_period() {
-        let queue: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::from(vec![-1.0, 1.0, -1.0, 1.0]));
+        let queue = stereo_queue(vec![-1.0, 1.0, -1.0, 1.0]);
         let mut pacer = RxAudioPacer::new();
-        pacer.prev = 0.25;
-        pacer.next = 0.25;
+        pacer.prev = (0.25, 0.25);
+        pacer.next = (0.25, 0.25);
         pacer.last_tick = Instant::now() - Duration::from_secs_f64(0.5 / 48_000.0);
 
         let per_slot_advance = pacer.tick();
         let mut frame = [0u8; USB_FRAME_SIZE];
-        fill_rx_audio_payload(&mut frame, &queue, &mut pacer, per_slot_advance);
+        fill_rx_audio_payload(&mut frame, &queue, &mut pacer, per_slot_advance, false);
 
         let mut b = HEADER_SIZE;
         while b + 8 <= USB_FRAME_SIZE {
@@ -10686,15 +10741,15 @@ mod tests {
     /// jumped straight to it or stayed at the starting 0.0.
     #[test]
     fn rx_audio_pacer_consumes_exactly_one_sample_after_one_real_interval() {
-        let queue: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::from(vec![0.5, -0.5]));
+        let queue = stereo_queue(vec![0.5, -0.5]);
         let mut pacer = RxAudioPacer::new();
         pacer.last_tick = Instant::now() - Duration::from_secs_f64(1.5 / 48_000.0);
 
         let per_slot_advance = pacer.tick();
         let mut frame0 = [0u8; USB_FRAME_SIZE];
         let mut frame1 = [0u8; USB_FRAME_SIZE];
-        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance);
-        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance);
+        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance, false);
+        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance, false);
 
         assert_eq!(queue.lock().unwrap().len(), 1, "exactly one sample should have been consumed");
         let last = HEADER_SIZE + 62 * 8;
@@ -10715,15 +10770,15 @@ mod tests {
     /// carried forward to burst through on a later call.
     #[test]
     fn rx_audio_pacer_resyncs_after_a_long_stall_without_bursting() {
-        let queue: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::from(vec![0.1; 400]));
+        let queue = stereo_queue(vec![0.1; 400]);
         let mut pacer = RxAudioPacer::new();
         pacer.last_tick = Instant::now() - Duration::from_secs(1);
 
         let per_slot_advance = pacer.tick();
         let mut frame0 = [0u8; USB_FRAME_SIZE];
         let mut frame1 = [0u8; USB_FRAME_SIZE];
-        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance);
-        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance);
+        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance, false);
+        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance, false);
 
         let remaining = queue.lock().unwrap().len();
         assert!(
@@ -10749,7 +10804,7 @@ mod tests {
     /// would have silently discarded).
     #[test]
     fn rx_audio_pacer_consumes_a_full_packet_across_both_frames_at_unity_ratio() {
-        let queue: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::from(vec![0.2; 200]));
+        let queue = stereo_queue(vec![0.2; 200]);
         let mut pacer = RxAudioPacer::new();
         // A full packet's worth of real time at 48kHz (126 samples).
         pacer.last_tick = Instant::now() - Duration::from_secs_f64(126.0 / 48_000.0);
@@ -10758,8 +10813,8 @@ mod tests {
         assert!((per_slot_advance - 1.0).abs() < 0.001, "expected unity advance, got {per_slot_advance}");
         let mut frame0 = [0u8; USB_FRAME_SIZE];
         let mut frame1 = [0u8; USB_FRAME_SIZE];
-        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance);
-        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance);
+        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance, false);
+        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance, false);
 
         let remaining = queue.lock().unwrap().len();
         assert_eq!(remaining, 200 - 126, "expected a full packet (126) consumed across both frames, got {remaining} left");
@@ -10777,8 +10832,7 @@ mod tests {
     /// real report described.
     #[test]
     fn rx_audio_pacer_interpolates_without_staircase_steps() {
-        let queue: Mutex<VecDeque<f32>> =
-            Mutex::new(VecDeque::from(vec![-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0]));
+        let queue = stereo_queue(vec![-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0]);
         let mut pacer = RxAudioPacer::new();
         // 31.5 real samples' worth of elapsed time over one packet's
         // 126 slots = per_slot_advance of 31.5/126 = 0.25, i.e. one
@@ -10790,8 +10844,8 @@ mod tests {
 
         let mut frame0 = [0u8; USB_FRAME_SIZE];
         let mut frame1 = [0u8; USB_FRAME_SIZE];
-        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance);
-        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance);
+        fill_rx_audio_payload(&mut frame0, &queue, &mut pacer, per_slot_advance, false);
+        fill_rx_audio_payload(&mut frame1, &queue, &mut pacer, per_slot_advance, false);
 
         let mut samples = Vec::new();
         for frame in [&frame0, &frame1] {
@@ -10810,5 +10864,39 @@ mod tests {
                 "jump of {step} between consecutive slots exceeds {max_reasonable_step} -- looks held, not interpolated"
             );
         }
+    }
+    /// A mono test signal as the stereo radio-audio queue.
+    fn stereo_queue(samples: Vec<f32>) -> Mutex<VecDeque<(f32, f32)>> {
+        Mutex::new(samples.into_iter().map(|v| (v, v)).collect())
+    }
+
+    /// Left and right reach the radio separately (Audio Pan, binaural):
+    /// P1's slot is L, R, then TX I/Q; P2's audio packet is L, R pairs.
+    #[test]
+    fn radio_audio_keeps_left_and_right() {
+        let queue: Mutex<VecDeque<(f32, f32)>> = Mutex::new(VecDeque::from(vec![(0.5, -0.25); 200]));
+        let mut pacer = RxAudioPacer::new();
+        pacer.prev = (0.5, -0.25);
+        pacer.next = (0.5, -0.25);
+        let mut frame = [0u8; USB_FRAME_SIZE];
+        fill_rx_audio_payload(&mut frame, &queue, &mut pacer, 1.0, false);
+        let b = HEADER_SIZE;
+        let left = i16::from_be_bytes([frame[b], frame[b + 1]]) as f32 / 32767.0;
+        let right = i16::from_be_bytes([frame[b + 2], frame[b + 3]]) as f32 / 32767.0;
+        assert!((left - 0.5).abs() < 0.01 && (right + 0.25).abs() < 0.01, "P1: {left} {right}");
+
+        let packet = p2_audio_packet(0, &queue, false);
+        let left = i16::from_be_bytes([packet[4], packet[5]]) as f32 / 32767.0;
+        let right = i16::from_be_bytes([packet[6], packet[7]]) as f32 / 32767.0;
+        assert!((left - 0.5).abs() < 0.01 && (right + 0.25).abs() < 0.01, "P2: {left} {right}");
+
+        // Swapped (RADIO_AUDIO_SWAP): right first.
+        let mut frame = [0u8; USB_FRAME_SIZE];
+        fill_rx_audio_payload(&mut frame, &queue, &mut pacer, 1.0, true);
+        let first = i16::from_be_bytes([frame[b], frame[b + 1]]) as f32 / 32767.0;
+        assert!((first + 0.25).abs() < 0.01, "P1 swapped: {first}");
+        let packet = p2_audio_packet(0, &queue, true);
+        let first = i16::from_be_bytes([packet[4], packet[5]]) as f32 / 32767.0;
+        assert!((first + 0.25).abs() < 0.01, "P2 swapped: {first}");
     }
 }

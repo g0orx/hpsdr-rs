@@ -544,6 +544,10 @@ pub struct Config {
     /// 3.5 mm jack.
     #[serde(default)]
     pub mic_xlr: Option<bool>,
+    /// See radio::RADIO_AUDIO_SWAP (Settings -> RX). Missing means
+    /// radio::default_radio_audio_swap.
+    #[serde(default)]
+    pub radio_audio_swap: Option<bool>,
     /// Main window's position/size as last seen for THIS radio -- keyed
     /// per-MAC (like the rest of this file) rather than globally, so
     /// each physical radio can reopen its window wherever it was last
@@ -898,6 +902,10 @@ pub struct ExtraReceiverConfig {
     /// receiver's own independent output device selection.
     #[serde(default)]
     pub audio_output_device: Option<String>,
+    /// Mix this receiver's audio into what's sent to the radio's own
+    /// audio output (spectrum::RadioAudioMix). Missing = off.
+    #[serde(default)]
+    pub send_audio_to_radio: Option<bool>,
     pub agc: Agc,
     pub agc_attack_ms: i32,
     pub agc_decay_ms: i32,

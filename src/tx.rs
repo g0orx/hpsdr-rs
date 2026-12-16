@@ -2119,7 +2119,7 @@ fn run(
     cw_text_busy: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     // See TxHandle::set_radio_monitor.
-    radio_monitor: Arc<Mutex<Option<Arc<Mutex<VecDeque<f32>>>>>>,
+    radio_monitor: Arc<Mutex<Option<crate::spectrum::RadioAudioQueue>>>,
     // Bumped every pass of the loop below -- see TX_WATCHDOG_TIMEOUT.
     heartbeat: Arc<AtomicU64>,
     // radio.rs's TxEnd::tail_queued: set once the end of an over is in
@@ -2618,7 +2618,7 @@ fn run(
                         if q.len() >= RADIO_MONITOR_CAPACITY {
                             q.pop_front();
                         }
-                        q.push_back(sample * volume);
+                        q.push_back((sample * volume, sample * volume));
                     }
                 }
             }
@@ -2798,7 +2798,7 @@ pub struct TxHandle {
     /// with -- see TxHandle::start's own doc comment on `duc_rate`).
     duc_rate: i32,
     /// See set_radio_monitor.
-    radio_monitor: Arc<Mutex<Option<Arc<Mutex<VecDeque<f32>>>>>>,
+    radio_monitor: Arc<Mutex<Option<crate::spectrum::RadioAudioQueue>>>,
 }
 
 impl TxHandle {
@@ -2916,7 +2916,7 @@ impl TxHandle {
     /// radio's headphones are silent -- a real report from an ANAN G2 run
     /// from its own Pi, whose own audio output isn't connected. None to
     /// stop.
-    pub fn set_radio_monitor(&self, queue: Option<Arc<Mutex<VecDeque<f32>>>>) {
+    pub fn set_radio_monitor(&self, queue: Option<crate::spectrum::RadioAudioQueue>) {
         let mut slot = self.radio_monitor.lock().unwrap();
         if slot.as_ref().map(Arc::as_ptr) != queue.as_ref().map(Arc::as_ptr) {
             *slot = queue;
