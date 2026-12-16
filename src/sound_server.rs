@@ -69,6 +69,9 @@ pub fn init() {
         std::env::set_var("ALSA_CONFIG_PATH", format!("{base}:{ours}"));
     }
     let _ = CONFIG_FILE.set(file);
+    // Replace cached identifiers from older versions before even the
+    // system-default audio path can enumerate ALSA devices.
+    refresh();
 }
 
 /// Lists the sound server's devices and rewrites the config file if they've
@@ -134,8 +137,7 @@ fn config_text(sinks: &[(String, String)], sources: &[(String, String)]) -> Stri
     text
 }
 
-/// `name` as an ALSA identifier, different for every name: a stream that's
-/// reopened after the list has changed must get the same device.
+/// A stable ALSA identifier, independent of the current device list.
 fn pcm_name(name: &str) -> String {
     let mut id = String::new();
     for b in name.bytes() {
@@ -145,7 +147,15 @@ fn pcm_name(name: &str) -> String {
             id.push_str(&format!("_{b:02x}"));
         }
     }
-    id
+    // Older alsa-lib enumerates hints through a 128-byte buffer, including
+    // "pcm." or card/device suffixes. USB/monitor names can easily exceed it.
+    if id.len() > 64 {
+        let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        // "_h" cannot occur in the byte-escaped identifiers above.
+        format!("_h{hash:016x}")
+    } else {
+        id
+    }
 }
 
 /// For inside double quotes in an ALSA config file.
@@ -175,6 +185,27 @@ mod tests {
         assert_eq!(is_output("hpsdr_out_x"), Some(true));
         assert_eq!(is_output("hpsdr_in_x"), Some(false));
         assert_eq!(is_output("pulse"), None);
+    }
+
+    #[test]
+    fn long_device_names_have_bounded_stable_identifiers() {
+        let name = format!("alsa_output.usb-{}.analog-stereo.monitor", "long_USB_device_".repeat(20));
+        let other = format!("{name}_other");
+        let sources = vec![(name.clone(), "Long USB monitor".to_string()), (other.clone(), "Other monitor".to_string())];
+        let text = config_text(&[], &sources);
+        for (name, description) in &sources {
+            let id = pcm_name(name);
+            assert!(format!("pcm.{INPUT_PREFIX}{id}").len() < 128);
+            assert!(format!("pcm.{OUTPUT_PREFIX}{id}").len() < 128);
+            assert!(text.contains(&format!("pcm.{INPUT_PREFIX}{id} {{")));
+            assert!(text.contains(&format!("device \"{name}\"")));
+            assert!(text.contains(&format!("description \"{description}\"")));
+            assert!(config_text(&[], &[(name.clone(), description.clone())]).contains(&format!("pcm.{INPUT_PREFIX}{id} {{")));
+        }
+        assert_ne!(pcm_name(&name), pcm_name(&other));
+        for name in ["x".repeat(64), "x".repeat(65), "_".repeat(64), "\u{00e9}".repeat(64)] {
+            assert!(pcm_name(&name).len() <= 64);
+        }
     }
     /// Needs a running PipeWire/PulseAudio: a tone played to a virtual sink
     /// made after the first listing comes back from its monitor.
