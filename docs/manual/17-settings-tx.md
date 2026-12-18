@@ -206,6 +206,12 @@ Chooses where TX audio comes from:
   microphone, ignoring both the radio's mic input and TCI audio. Useful as
   a workaround if a particular TCI client's audio streaming has problems.
 
+**Mic level**, below it, is the same meter as the main window's **Mic**
+(see [the main window](02-main-window.md)): the peak level of the
+chosen source after Mic gain, while receiving as well as transmitting.
+Use it to check that the radio's mic, or the local one, is reaching
+hpsdr-rs, and what Radio Mic Boost changes.
+
 **Radio Mic Boost (20 dB)** adds 20 dB of gain, in the radio, to its own
 mic input, for a mic with a low output. It's off to start with, saved per
 radio, and has no effect on the local mic or TCI audio. Turn **Mic gain** down

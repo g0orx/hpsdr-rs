@@ -434,7 +434,7 @@ over it for the dB), so each step is an equal relative loudness change
 across the whole range rather than the low end being too coarse and the
 high end too fine on a plain linear scale. **Mic gain** reads the same
 way, over -60 to +40 dB, with its dB written beside it rather than on
-hover, so it doesn't cover the **Mic level** readout you watch while
+hover, so it doesn't cover the **Mic** level meter you watch while
 setting it. A quiet USB microphone may need +20 dB or more.
 
 Each mode remembers its own Audio gain, as it does its filter width, so
@@ -648,8 +648,16 @@ beside MOX](images/02-fm-repeater.png)
 
 With transmit enabled, the **Mic gain**, **TCI TX gain** and **TX Power**
 (**TX Drive**, in dB, on a [Pluto](24-pluto.md#transmit)) sliders have
-their own row under Audio gain, Mute and SQL, and a line beneath them
-shows the **Mic level** and **ALC** readouts.
+their own row under Audio gain, Mute and SQL. A line beneath them has the
+**Mic** level meter, and while transmitting the **ALC** readout beside it.
+
+The **Mic** meter shows the peak level of the transmit audio, from the
+[TX audio source](17-settings-tx.md#tx-audio-source), after Mic gain: a
+bar from -60 to 0 dB below full scale, green, turning yellow at -12 dB
+and red at -3 dB, with the level beside it. It works while receiving
+too, so you can speak into the mic and set Mic gain before transmitting.
+The peak falls back slowly (20 dB a second) so speech peaks can be read.
+The same meter is in Settings → TX, as **Mic level**.
 
 **Always bench-test into a dummy load at reduced drive before transmitting
 into a real antenna.** See the [top-level README](../../README.md) for the

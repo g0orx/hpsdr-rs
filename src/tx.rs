@@ -230,6 +230,48 @@ pub struct TxDisplay {
     /// treat the UI meter built from this as relative/qualitative
     /// ("is ALC doing something") rather than a calibrated reading.
     pub alc_av: f64,
+    /// The Mic level meter (main window, Settings -> TX): peak level of
+    /// the selected TX audio source after Mic Gain, dBFS (0 = full
+    /// scale), with a falling peak (see MicLevelMeter). Measured while
+    /// receiving too, unlike mic_pk: WDSP's TXA chain only runs while
+    /// transmitting. MIC_LEVEL_FLOOR_DB with nothing coming in.
+    pub mic_level_db: f32,
+}
+
+/// The Mic level meter's floor, dBFS.
+pub const MIC_LEVEL_FLOOR_DB: f32 = -100.0;
+
+/// How fast the Mic level meter's peak falls, dB a second: slow enough
+/// to read speech peaks off it.
+const MIC_LEVEL_FALL_DB_PER_S: f32 = 20.0;
+
+/// TxDisplay::mic_level_db's peak: rises at once to a louder peak, falls
+/// at MIC_LEVEL_FALL_DB_PER_S.
+struct MicLevelMeter {
+    db: f32,
+    last: Instant,
+}
+
+impl MicLevelMeter {
+    fn new() -> Self {
+        MicLevelMeter { db: MIC_LEVEL_FLOOR_DB, last: Instant::now() }
+    }
+
+    /// `peak` is the largest sample magnitude since the last call, before
+    /// Mic Gain; `gain` is Mic Gain, linear. Returns the level, dBFS.
+    fn update(&mut self, peak: f32, gain: f32) -> f32 {
+        let now = Instant::now();
+        let fallen = self.db - MIC_LEVEL_FALL_DB_PER_S * now.duration_since(self.last).as_secs_f32();
+        self.last = now;
+        let db = if peak * gain > 0.0 { 20.0 * (peak * gain).log10() } else { MIC_LEVEL_FLOOR_DB };
+        self.db = db.max(fallen).max(MIC_LEVEL_FLOOR_DB);
+        self.db
+    }
+}
+
+/// The largest magnitude among `samples`.
+fn peak_of<'a>(samples: impl IntoIterator<Item = &'a f32>) -> f32 {
+    samples.into_iter().fold(0.0f32, |m, s| m.max(s.abs()))
 }
 
 /// PureSignal calibration controls (Settings -> PureSignal), applied
@@ -2195,6 +2237,7 @@ fn run(
     // pacing was already confirmed to spur the RF output on the
     // consumer side.
     let mut next_chunk = Instant::now();
+    let mut mic_level = MicLevelMeter::new();
     // PureSignal: when MOX went active most recently -- None while
     // idle. See below for why this matters.
     let mut mox_active_since: Option<Instant> = None;
@@ -2315,6 +2358,26 @@ fn run(
                 }
                 crate::radio::tx_end_trace(|| format!("tx: tail done ({kind})"));
                 tail_queued.store(true, Ordering::Relaxed);
+            }
+            // The Mic level meter while receiving: the audio that would
+            // be sent, from the source the transmit code below would
+            // choose, before it's dropped.
+            {
+                let peak = match tx_audio_source.load(Ordering::Relaxed) {
+                    TX_AUDIO_SOURCE_RADIO_MIC => peak_of(radio_mic_audio.lock().unwrap().iter()),
+                    TX_AUDIO_SOURCE_LOCAL_MIC => peak_of(mic_buffer.lock().unwrap().iter()),
+                    _ => {
+                        let tci = tci_tx_audio.lock().unwrap();
+                        if !tci_wants_mic.load(Ordering::Relaxed) && !tci.is_empty() {
+                            peak_of(tci.iter())
+                        } else {
+                            drop(tci);
+                            peak_of(mic_buffer.lock().unwrap().iter())
+                        }
+                    }
+                };
+                let db = mic_level.update(peak, params.lock().unwrap().mic_gain);
+                display.lock().unwrap().mic_level_db = db;
             }
             // Not transmitting -- drop any mic/TCI audio that
             // accumulated while idle so the next PTT doesn't start by
@@ -2456,6 +2519,8 @@ fn run(
                     wave.push_back(sample);
                 }
             }
+            // No mic audio goes out in CW.
+            display.lock().unwrap().mic_level_db = mic_level.update(0.0, 1.0);
 
             crate::radio::pace_tx(&mut next_chunk, chunk_interval);
             continue;
@@ -2572,6 +2637,7 @@ fn run(
                 }
             }
         }
+        let mic_level_db = mic_level.update(peak_of(chunk.iter()), params.lock().unwrap().mic_gain);
         // TX audio monitor tap -- the exact content about to be fed to
         // WDSP's fexchange0 (post source-selection, pre-processing), so
         // listening to this queue reveals whether a problem is already
@@ -2735,7 +2801,7 @@ fn run(
 
         let mic_pk = processor.meter(wdsp::txaMeterType_TXA_MIC_PK);
         let alc_av = processor.meter(wdsp::txaMeterType_TXA_ALC_AV);
-        *display.lock().unwrap() = TxDisplay { mic_pk, alc_av };
+        *display.lock().unwrap() = TxDisplay { mic_pk, alc_av, mic_level_db };
 
         crate::radio::pace_tx(&mut next_chunk, chunk_interval);
     }
@@ -3622,5 +3688,31 @@ mod tail_tests {
         feeding.store(false, Ordering::Relaxed);
         feeder.join().unwrap();
         drop(handle);
+    }
+}
+
+#[cfg(test)]
+mod mic_level_tests {
+    use super::*;
+
+    #[test]
+    fn peak_is_largest_magnitude() {
+        assert_eq!(peak_of(&[0.1, -0.5, 0.3]), 0.5);
+        assert_eq!(peak_of(&[]), 0.0);
+    }
+
+    #[test]
+    fn level_follows_gain_and_falls() {
+        let mut m = MicLevelMeter::new();
+        // Half scale with +6 dB of Mic Gain is full scale.
+        let db = m.update(0.5, 2.0);
+        assert!(db.abs() < 0.01, "{db}");
+        // Silence: holds, then falls at MIC_LEVEL_FALL_DB_PER_S.
+        m.last -= Duration::from_millis(500);
+        let db = m.update(0.0, 2.0);
+        assert!((db + MIC_LEVEL_FALL_DB_PER_S * 0.5).abs() < 0.5, "{db}");
+        // Never below the floor.
+        m.last -= Duration::from_secs(60);
+        assert_eq!(m.update(0.0, 1.0), MIC_LEVEL_FLOOR_DB);
     }
 }

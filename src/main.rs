@@ -9050,10 +9050,20 @@ impl eframe::App for HpsdrApp {
                     // power swing (steady on Tune's flat tone, bouncing
                     // on a real WSJT-X transmission) didn't correlate
                     // with any DUC IQ queue/mic buffer underrun log.
+                    // The Mic level bar works while receiving too (see
+                    // tx::TxDisplay::mic_level_db).
                     if connected.tx_enabled {
                         if let Some(tx) = &connected.tx_handle {
                             let disp = *tx.display.lock().unwrap();
-                            ui.weak(format!("Mic level: {:.3}    ALC: {:.1}", disp.mic_pk, disp.alc_av));
+                            ui.horizontal(|ui| {
+                                ui.label("Mic:");
+                                mic_level_meter(ui, disp.mic_level_db);
+                                if connected.session.mox_active() {
+                                    ui.weak(format!("ALC: {:.1}", disp.alc_av));
+                                }
+                            });
+                            // Keep it moving while receiving.
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                         }
                     }
                     });
@@ -14656,6 +14666,15 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
 
+                                    if let Some(tx) = &connected.tx_handle {
+                                        let db = tx.display.lock().unwrap().mic_level_db;
+                                        ui.horizontal(|ui| {
+                                            ui.label("Mic level:");
+                                            mic_level_meter(ui, db);
+                                        });
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                                    }
+
                                     if radio::has_mic_boost(connected.device.board) {
                                         let mut mic_boost = radio::MIC_BOOST.load(Ordering::Relaxed);
                                         if ui
@@ -18700,6 +18719,61 @@ fn scroll_slider_f32_percent(
     step_db: f32,
 ) -> bool {
     scroll_slider_gain(ui, scroll_accum, gain, min_db, max_db, step_db, true)
+}
+
+/// The Mic level meter's scale, dBFS: its left and right ends, and where
+/// it turns yellow and red.
+const MIC_METER_MIN_DB: f32 = -60.0;
+const MIC_METER_YELLOW_DB: f32 = -12.0;
+const MIC_METER_RED_DB: f32 = -3.0;
+
+/// A Mic level meter (see tx::TxDisplay::mic_level_db): a bar from -60 to
+/// 0 dBFS, green, then yellow from -12 and red from -3, with the level
+/// written beside it. REAL REQUEST (2026-12-18): a mic level to watch
+/// while receiving, for setting Mic gain and, next, VOX.
+fn mic_level_meter(ui: &mut egui::Ui, db: f32) -> egui::Response {
+    let height = ui.text_style_height(&egui::TextStyle::Body) * 0.8;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(150.0, height), egui::Sense::hover());
+    let x_of = |d: f32| {
+        let t = ((d - MIC_METER_MIN_DB) / -MIC_METER_MIN_DB).clamp(0.0, 1.0);
+        rect.left() + t * rect.width()
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    let level_x = x_of(db);
+    for (from, to, colour) in [
+        (MIC_METER_MIN_DB, MIC_METER_YELLOW_DB, egui::Color32::from_rgb(60, 180, 75)),
+        (MIC_METER_YELLOW_DB, MIC_METER_RED_DB, egui::Color32::from_rgb(230, 200, 40)),
+        (MIC_METER_RED_DB, 0.0, egui::Color32::from_rgb(220, 50, 40)),
+    ] {
+        let (left, right) = (x_of(from), x_of(to).min(level_x));
+        if right > left {
+            painter.rect_filled(
+                egui::Rect::from_x_y_ranges(left..=right, rect.y_range()),
+                0.0,
+                colour,
+            );
+        }
+    }
+    // A faint mark at each colour change, so the zones show when quiet.
+    for d in [MIC_METER_YELLOW_DB, MIC_METER_RED_DB] {
+        let x = x_of(d);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+        );
+    }
+    painter.rect_stroke(rect, 2.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+    if db > tx::MIC_LEVEL_FLOOR_DB {
+        ui.weak(format!("{db:+.0} dB"));
+    } else {
+        ui.weak("-- dB");
+    }
+    response.on_hover_text(
+        "The peak level of the transmit audio (the TX audio source in Settings -> TX), \
+         after Mic gain, in dB below full scale. Shown while receiving too, so you can \
+         set Mic gain before transmitting.",
+    )
 }
 
 /// scroll_slider_f32_percent with the dB written beside the slider
