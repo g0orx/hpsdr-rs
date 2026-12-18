@@ -54,6 +54,13 @@ starts at the new default, so check it before tuning.
 the TX dial frequency itself, as on many radios, instead of in the middle
 of the TX filter. CW always tunes on its carrier. Saved per radio.
 
+**HL2 ATU Tune support (AH-4)** (Hermes Lite 2 only, off by default):
+Tune also asks the HL2 to tune an Icom AH-4 type ATU on its ATU jack. The
+HL2 then holds the carrier off for about half a second, and stops it
+after about 4 seconds if no ATU answers. Leave it off without such an
+ATU, or with an ATU controlled by the IO board: with it on and no ATU,
+Tune's power drops to nothing after about 5 seconds. Saved per radio.
+
 ## Max SWR
 
 The SWR threshold (1.0-10.0:1, default 3.0:1) above which the main

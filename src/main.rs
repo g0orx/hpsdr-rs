@@ -5643,6 +5643,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 .store(cfg.mic_bias_enabled.unwrap_or(false), Ordering::Relaxed);
             session.mic_ptt_on_tip.store(cfg.mic_ptt_on_tip.unwrap_or(false), Ordering::Relaxed);
             radio::MIC_BOOST.store(cfg.mic_boost.unwrap_or(false), Ordering::Relaxed);
+            radio::HL2_ATU_TUNE.store(cfg.hl2_atu_tune.unwrap_or(false), Ordering::Relaxed);
             radio::MIC_XLR.store(cfg.mic_xlr.unwrap_or(false), Ordering::Relaxed);
             radio::RADIO_AUDIO_SWAP.store(
                 cfg.radio_audio_swap.unwrap_or_else(|| radio::default_radio_audio_swap(device.board, device.protocol)),
@@ -14253,6 +14254,20 @@ impl eframe::App for HpsdrApp {
                                         }
                                         settings_changed = true;
                                     }
+                                    // See radio::HL2_ATU_TUNE.
+                                    if matches!(connected.device.board, Boards::HermesLite2) {
+                                        let mut atu = radio::HL2_ATU_TUNE.load(Ordering::Relaxed);
+                                        if ui
+                                            .checkbox(&mut atu, "HL2 ATU Tune support (AH-4)")
+                                            .on_hover_text(
+                                                "Tune also asks the Hermes Lite 2 to tune an Icom AH-4                                                  type ATU on its ATU jack. The carrier starts after                                                  a short delay, and stops after about 4 seconds if                                                  no ATU answers. Leave it off without such an ATU,                                                  or with an ATU controlled by the IO board.",
+                                            )
+                                            .changed()
+                                        {
+                                            radio::HL2_ATU_TUNE.store(atu, Ordering::Relaxed);
+                                            settings_changed = true;
+                                        }
+                                    }
                                     ui.add_space(8.0);
 
                                     ui.horizontal(|ui| {
@@ -16587,6 +16602,7 @@ impl eframe::App for HpsdrApp {
                             connected.session.mic_ptt_on_tip.load(std::sync::atomic::Ordering::Relaxed),
                         ),
                         mic_boost: Some(radio::MIC_BOOST.load(std::sync::atomic::Ordering::Relaxed)),
+                        hl2_atu_tune: Some(radio::HL2_ATU_TUNE.load(std::sync::atomic::Ordering::Relaxed)),
                         mic_xlr: Some(radio::MIC_XLR.load(std::sync::atomic::Ordering::Relaxed)),
                         radio_audio_swap: Some(radio::RADIO_AUDIO_SWAP.load(std::sync::atomic::Ordering::Relaxed)),
                         window_geometry: self.main_window_geometry,
