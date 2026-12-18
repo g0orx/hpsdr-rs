@@ -24,6 +24,9 @@ Hermes Lite 2
 - HL2 clocks (Settings -> RX): CL1 as an external 10 MHz reference
   input, and CL2 as a clock output at a frequency you set (1-200 MHz),
   as in Thetis for the HL2.
+- Tune no longer drops to nothing after about 5 seconds. Tune was
+  asking the HL2 to tune an AH-4 ATU; that is now a setting (Settings
+  -> TX, HL2 ATU Tune support), off by default.
 
 Transmit
 - Radio mic on Protocol 1: transmit audio from the radio's own mic was

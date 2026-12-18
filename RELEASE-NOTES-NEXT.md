@@ -31,6 +31,7 @@ For **Settings → RX → Send RX audio to radio**, which plays received audio o
   - **CL2 output** puts a clock on the CL2 jack, for other equipment, at a frequency you set from 1 to 200 MHz (10 MHz to start with).
 
   Both are written to the HL2 as soon as they change and are saved with each radio's settings. With both left off, as before, nothing is sent. (Issue #20.)
+- **Tune no longer stops after about 5 seconds**: Tune asked the HL2 to tune an Icom AH-4 ATU on its ATU jack, as piHPSDR does. Without one, the HL2 held the carrier off for half a second, sent it for about 4 seconds waiting for the ATU to answer, then cut it until Tune was released, so the power dropped to nothing. That request is now the **HL2 ATU Tune support (AH-4)** setting in **Settings → TX**, off by default, as in deskHPSDR. Turn it on only with an AH-4 type ATU on the HL2's ATU jack, not with one controlled by the IO board. MOX was never affected.
 
 ## Transmit
 
