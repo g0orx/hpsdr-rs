@@ -29,6 +29,14 @@ Hermes Lite 2
   -> TX, HL2 ATU Tune support), off by default.
 
 Transmit
+- VOX: a VOX button beside MOX, with its threshold drawn on the Mic
+  level meter, hang time, anti-VOX (as Thetis), and an unkey guard so
+  the radio's own relay click doesn't key it again. Off each time
+  hpsdr-rs starts.
+- A Mic level meter in the main window and Settings -> TX, while
+  receiving as well as transmitting.
+- The Audio tab is gone: the output device is now in Settings -> RX and
+  the TX input device and Mic gain in Settings -> TX.
 - Radio mic on Protocol 1: transmit audio from the radio's own mic was
   wrong at receive rates above 48 kHz; fixed.
 - ANAN G2: the XLR mic input can be chosen in Settings -> TX (Radio

@@ -213,8 +213,9 @@ devices](05-settings-audio.md#tx-audio-input-device) for the details.
 
 Chooses where TX audio comes from:
 
-- **Auto** -- radio mic normally, TCI client audio when one is actively
-  streaming.
+- **Auto** -- TCI client audio while a client is sending it, otherwise
+  this computer's local mic (the TX audio input device above). Auto never
+  uses the radio's own mic: for that, choose **Radio Mic**.
 - **Radio Mic** -- always use the radio's own mic input, ignoring any TCI
   client audio.
 - **Local Mic (ignore TCI audio)** -- always use this computer's local
