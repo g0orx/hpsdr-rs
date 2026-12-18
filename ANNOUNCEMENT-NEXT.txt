@@ -39,6 +39,11 @@ MIDI
   steps at a time, and slows to one step when turned slowly (Settings ->
   MIDI, on by default).
 
+Display
+- Settings -> Display has a Fullscreen checkbox, kept for next time, so
+  hpsdr-rs can start fullscreen without --fullscreen. F11 switches it
+  too.
+
 Linux
 - On older Intel graphics (Ivy Bridge, Bay Trail, Haswell), hpsdr-rs
   now draws with OpenGL by itself: their Vulkan driver is incomplete,
