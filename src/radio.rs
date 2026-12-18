@@ -823,6 +823,17 @@ pub static KEYER_DRIVE_ALLOWED: AtomicBool = AtomicBool::new(false);
 /// XDMA, which decodes the same packet): TX-specific byte 50 bit 0x02.
 pub static MIC_BOOST: AtomicBool = AtomicBool::new(false);
 
+/// "HL2 ATU Tune support" (Settings -> TX, Hermes Lite 2 only): off by
+/// default, set from the radio's saved settings when it's started. When
+/// on, Tune sets command 0x12's C2 bit 0x10 (register 0x09 bit 20), which
+/// starts the HL2 gateware's Icom AH-4 tuning sequence (exttuner.v): TX
+/// inhibited for about 0.6 s, then up to 4.1 s of carrier waiting for the
+/// ATU to say it has finished, then TX inhibited until Tune is released
+/// if it never does. REAL REPORT (2026-12-18, HL2 with no AH-4): Tune gave
+/// 5 W, then 0 W after about 5 seconds; MOX was fine. As deskHPSDR's
+/// enable_hl2_atu_gateware (also off by default; piHPSDR always sets it).
+pub static HL2_ATU_TUNE: AtomicBool = AtomicBool::new(false);
+
 /// The G2's mic input (Settings -> TX): its front-panel XLR socket
 /// instead of the 3.5 mm jack. Off (3.5 mm) by default, set from the
 /// radio's saved settings when it's started. P2 TX-specific byte 50 bit
@@ -5893,7 +5904,7 @@ fn p1_build_packet(
                 if !disable_pa {
                     c2 |= 0x08;
                 }
-                if tune_active {
+                if tune_active && HL2_ATU_TUNE.load(Ordering::Relaxed) {
                     c2 |= 0x10;
                 }
                 (c2, 0x00, 0x00)
