@@ -212,6 +212,30 @@ chosen source after Mic gain, while receiving as well as transmitting.
 Use it to check that the radio's mic, or the local one, is reaching
 hpsdr-rs, and what Radio Mic Boost changes.
 
+**VOX** (voice-operated transmit) transmits while the Mic level reaches
+the **Threshold**, and keeps transmitting for the **Hang** time after it
+last did, so it doesn't drop out between words. It works in the voice and
+digital modes (LSB, USB, DSB, AM, SAM, FM, DIGL, DIGU), not CW, which has
+its own break-in. It's the same as the **VOX** button beside MOX in the
+main window.
+
+- **Threshold**: -60 to 0 dB, on the Mic level meter's scale (after Mic
+  gain), -20 dB to start with, as Thetis. While VOX is on it's marked
+  on the meter by a line, and clicking or dragging on the meter moves
+  it. Set it above the level the room's noise reaches and below your
+  speech.
+- **Hang**: 50 to 2000 ms, 500 ms to start with, as Thetis.
+
+VOX is off each time hpsdr-rs starts, so nothing transmits until you
+turn it on; the threshold and hang are saved with the radio. It keeps the
+last 60 ms of mic audio while receiving, so the start of the word that
+sets VOX off is transmitted rather than lost; the transmitted audio is
+that much later throughout. VOX only ends a transmission it started: it
+doesn't end one from the MOX button, the spacebar, Tune, a footswitch or
+a CAT/TCI client. There's no anti-VOX yet, so audio from the speakers
+reaching the mic can key it: use headphones, or set the threshold above
+it.
+
 **Radio Mic Boost (20 dB)** adds 20 dB of gain, in the radio, to its own
 mic input, for a mic with a low output. It's off to start with, saved per
 radio, and has no effect on the local mic or TCI audio. Turn **Mic gain** down

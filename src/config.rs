@@ -236,6 +236,13 @@ pub struct Config {
     /// Settings -> TX's Monitor TX Audio level, linear 0.0-1.0 -- see
     /// tx::TxParams::monitor_volume.
     pub tx_monitor_volume: Option<f32>,
+    /// VOX threshold, dBFS after Mic gain (see tx::VoxDetector). VOX
+    /// itself is off at every start, so isn't saved.
+    #[serde(default)]
+    pub vox_threshold_db: Option<f32>,
+    /// VOX hang time, ms.
+    #[serde(default)]
+    pub vox_hang_ms: Option<u32>,
     /// TX graphic EQ -- see spectrum::EqualizerParams's doc comment.
     pub tx_eq: Option<EqualizerParams>,
     /// Speech Processor (WDSP compressor) on/off -- see

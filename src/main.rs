@@ -2055,6 +2055,21 @@ fn push_tx_settings(tx: &TxHandle, connected: &ConnectedState) {
     tx.set_cessb_enabled(connected.tx_cessb_enabled);
     tx.set_filter(connected.tx_filter.edges());
     tx.set_tune_on_dial(connected.tune_on_dial);
+    tx.set_vox(connected.vox_enabled, connected.vox_threshold_db, connected.vox_hang_ms);
+}
+
+/// VOX's settings to the transmitter, after any change to them.
+fn push_vox(connected: &ConnectedState) {
+    if let Some(tx) = &connected.tx_handle {
+        tx.set_vox(connected.vox_enabled, connected.vox_threshold_db, connected.vox_hang_ms);
+    }
+}
+
+/// The modes VOX keys in: voice and digital, as Thetis (not CW, which
+/// has its own break-in, nor the receive-only ones).
+fn vox_mode(mode: spectrum::Mode) -> bool {
+    use spectrum::Mode::*;
+    matches!(mode, Lsb | Usb | Dsb | Am | Sam | Fmn | Digl | Digu)
 }
 
 /// The TX settings as they are now, as a profile named `name`.
@@ -4338,6 +4353,13 @@ struct ConnectedState {
     /// Settings -> TX's Monitor TX Audio level, as mic_gain: tracked here
     /// so it survives TX being re-armed, written through to TxHandle.
     tx_monitor_volume: f32,
+    /// VOX (the main window's VOX button, Settings -> TX): see
+    /// tx::VoxDetector and frame_logic. Off at every start -- a mic or
+    /// a noisy room mustn't key the transmitter before you've chosen to
+    /// -- while the threshold and hang time are saved with the radio.
+    vox_enabled: bool,
+    vox_threshold_db: f32,
+    vox_hang_ms: u32,
     /// Cached UI copy of session.tci_tx_gain -- see that field's doc
     /// comment (radio.rs) for what it does. Written through to the
     /// live Arc<Mutex<f32>> on change, same "cache here, write-through"
@@ -4536,6 +4558,9 @@ struct ConnectedState {
     radio_ptt_mox: bool,
     /// The radio's PTT input as last seen, for its edges.
     radio_ptt_was: bool,
+    /// MOX was keyed by VOX -- VOX dropping unkeys only then, as
+    /// radio_ptt_mox.
+    vox_mox: bool,
     /// When the CURRENT continuous streak of the key/paddle contacts
     /// (session.cw_paddle_contacts) being closed began -- None whenever
     /// they're open. Used
@@ -5964,6 +5989,14 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
             // ALC headroom); 1.0 (0dB/unity) confirmed working.
             let mic_gain = cfg.mic_gain.unwrap_or(1.0);
             let tx_monitor_volume = cfg.tx_monitor_volume.unwrap_or(1.0).clamp(0.0, 1.0);
+            let vox_threshold_db = cfg
+                .vox_threshold_db
+                .unwrap_or(tx::VOX_THRESHOLD_DEFAULT_DB)
+                .clamp(tx::VOX_THRESHOLD_RANGE_DB.0, tx::VOX_THRESHOLD_RANGE_DB.1);
+            let vox_hang_ms = cfg
+                .vox_hang_ms
+                .unwrap_or(tx::VOX_HANG_DEFAULT_MS)
+                .clamp(tx::VOX_HANG_RANGE_MS.0, tx::VOX_HANG_RANGE_MS.1);
             let tx_defaults = tx::TxParams::default();
             let tx_eq = cfg.tx_eq.unwrap_or(tx_defaults.eq);
             let tx_compressor_enabled = cfg.tx_compressor_enabled.unwrap_or(tx_defaults.compressor_enabled);
@@ -6350,6 +6383,9 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 tx_profile: cfg.tx_profile.clone(),
                 tx_profile_name: String::new(),
                 tx_monitor_volume,
+                vox_enabled: false,
+                vox_threshold_db,
+                vox_hang_ms,
                 tci_tx_gain,
                 ps_enabled,
                 ps_oneshot: false,
@@ -6444,6 +6480,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 cw_break_in_active: false,
                 radio_ptt_mox: false,
                 radio_ptt_was: false,
+                vox_mox: false,
                 cw_ptt_continuous_since: None,
                 cw_stuck_key_lockout: false,
                 cw_text_messages: cfg.cw_text_messages.clone().map(|m| m.unwrap_or_default()),
@@ -6708,6 +6745,32 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
         connected.radio_ptt_mox = false;
     }
     connected.radio_ptt_was = radio_keyed;
+    // VOX (see tx::VoxDetector): keys and unkeys MOX as the radio's PTT
+    // input does, and likewise only unkeys what it keyed, so it can't
+    // end a MOX from the button, spacebar, Tune or CAT/TCI. Not while
+    // something else has MOX.
+    let vox_keyed = connected.vox_enabled
+        && vox_mode(connected.spectrum.mode())
+        && connected.tx_handle.as_ref().is_some_and(|tx| tx.display.lock().unwrap().vox_keyed);
+    if vox_keyed {
+        if !connected.vox_mox
+            && !connected.session.mox_active()
+            && connected.tx_enabled
+            && tx_frequency_allowed(
+                connected.session.tx_frequency_hz.load(Ordering::Relaxed),
+                connected.allow_out_of_band_tx.load(Ordering::Relaxed),
+            )
+        {
+            connected.session.set_mox(true);
+            connected.vox_mox = true;
+        }
+    } else if connected.vox_mox {
+        connected.session.set_mox(false);
+        connected.vox_mox = false;
+    }
+    if connected.vox_mox && !connected.session.mox_active() {
+        connected.vox_mox = false;
+    }
     // A stale true must never survive mox dropping for some
     // OTHER reason (manual PTT toggle, Tune ending, a
     // disconnect, etc.) -- otherwise a later, unrelated
@@ -9057,7 +9120,12 @@ impl eframe::App for HpsdrApp {
                             let disp = *tx.display.lock().unwrap();
                             ui.horizontal(|ui| {
                                 ui.label("Mic:");
-                                mic_level_meter(ui, disp.mic_level_db);
+                                let mut threshold = connected.vox_threshold_db;
+                                if mic_level_meter(ui, disp.mic_level_db, connected.vox_enabled.then_some(&mut threshold)) {
+                                    connected.vox_threshold_db = threshold;
+                                    push_vox(connected);
+                                    settings_changed = true;
+                                }
                                 if connected.session.mox_active() {
                                     ui.weak(format!("ALC: {:.1}", disp.alc_av));
                                 }
@@ -9382,6 +9450,30 @@ impl eframe::App for HpsdrApp {
                                 });
                             if mox_resp.clicked() {
                                 connected.session.set_mox(!mox_now);
+                            }
+                            // VOX on/off (see frame_logic); threshold and
+                            // hang in Settings -> TX.
+                            let (vox_color, vox_text) = toggle_colours(
+                                ui,
+                                connected.vox_enabled.then_some(egui::Color32::from_rgb(60, 140, 60)),
+                            );
+                            let vox_resp = ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("VOX").strong().color(vox_text))
+                                        .fill(vox_color)
+                                        .min_size(egui::vec2(50.0, 32.0)),
+                                )
+                                .on_hover_text(if vox_mode(connected.spectrum.mode()) {
+                                    "Voice-operated transmit: transmits while the Mic level reaches the VOX \
+                                     threshold (the line on the Mic meter: click or drag there to move it), \
+                                     and for the hang time after. Threshold and hang in Settings -> TX."
+                                } else {
+                                    "Voice-operated transmit -- not in this mode: VOX keys in voice and \
+                                     digital modes, not CW."
+                                });
+                            if vox_resp.clicked() {
+                                connected.vox_enabled = !connected.vox_enabled;
+                                push_vox(connected);
                             }
                             // The transverter transmitted on has Disable PA
                             // set: say so, since the power meter then reads
@@ -14666,14 +14758,75 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
 
-                                    if let Some(tx) = &connected.tx_handle {
-                                        let db = tx.display.lock().unwrap().mic_level_db;
+                                    if let Some(db) =
+                                        connected.tx_handle.as_ref().map(|tx| tx.display.lock().unwrap().mic_level_db)
+                                    {
                                         ui.horizontal(|ui| {
                                             ui.label("Mic level:");
-                                            mic_level_meter(ui, db);
+                                            let mut threshold = connected.vox_threshold_db;
+                                            if mic_level_meter(ui, db, connected.vox_enabled.then_some(&mut threshold)) {
+                                                connected.vox_threshold_db = threshold;
+                                                push_vox(connected);
+                                                settings_changed = true;
+                                            }
                                         });
                                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                                     }
+
+                                    // VOX -- see tx::VoxDetector and frame_logic.
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(&mut connected.vox_enabled, "VOX")
+                                            .on_hover_text(
+                                                "Voice-operated transmit: transmits while the Mic level reaches the \
+                                                 threshold, and for the hang time after, in voice and digital modes \
+                                                 (not CW). Off at every start. Also the VOX button by MOX.",
+                                            )
+                                            .changed()
+                                        {
+                                            push_vox(connected);
+                                        }
+                                        ui.label("Threshold:");
+                                        let mut threshold = connected.vox_threshold_db;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(
+                                                    &mut threshold,
+                                                    tx::VOX_THRESHOLD_RANGE_DB.0..=tx::VOX_THRESHOLD_RANGE_DB.1,
+                                                )
+                                                .step_by(1.0)
+                                                .suffix(" dB"),
+                                            )
+                                            .on_hover_text(
+                                                "The Mic level (after Mic gain) that keys VOX, marked on the Mic \
+                                                 level meter while VOX is on. Set it above the level of the room \
+                                                 and below your speech.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.vox_threshold_db = threshold;
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                        ui.label("Hang:");
+                                        let mut hang = connected.vox_hang_ms;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut hang, tx::VOX_HANG_RANGE_MS.0..=tx::VOX_HANG_RANGE_MS.1)
+                                                    .step_by(10.0)
+                                                    .suffix(" ms"),
+                                            )
+                                            .on_hover_text(
+                                                "How long VOX keeps transmitting after the level last reached the \
+                                                 threshold, so it doesn't drop out between words.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.vox_hang_ms = hang;
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                    });
 
                                     if radio::has_mic_boost(connected.device.board) {
                                         let mut mic_boost = radio::MIC_BOOST.load(Ordering::Relaxed);
@@ -16234,6 +16387,8 @@ impl eframe::App for HpsdrApp {
                         rx_eq: Some(agc_params_now.eq),
                         mic_gain: Some(connected.mic_gain),
                         tx_monitor_volume: Some(connected.tx_monitor_volume),
+                        vox_threshold_db: Some(connected.vox_threshold_db),
+                        vox_hang_ms: Some(connected.vox_hang_ms),
                         tx_eq: Some(connected.tx_eq),
                         tx_compressor_enabled: Some(connected.tx_compressor_enabled),
                         tx_compressor_gain_db: Some(connected.tx_compressor_gain_db),
@@ -18731,9 +18886,13 @@ const MIC_METER_RED_DB: f32 = -3.0;
 /// 0 dBFS, green, then yellow from -12 and red from -3, with the level
 /// written beside it. REAL REQUEST (2026-12-18): a mic level to watch
 /// while receiving, for setting Mic gain and, next, VOX.
-fn mic_level_meter(ui: &mut egui::Ui, db: f32) -> egui::Response {
+///
+/// With `vox_threshold` (VOX on), the threshold is marked on the bar, and
+/// clicking or dragging on the bar moves it; returns true when it moved.
+fn mic_level_meter(ui: &mut egui::Ui, db: f32, vox_threshold: Option<&mut f32>) -> bool {
     let height = ui.text_style_height(&egui::TextStyle::Body) * 0.8;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(150.0, height), egui::Sense::hover());
+    let sense = if vox_threshold.is_some() { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(150.0, height), sense);
     let x_of = |d: f32| {
         let t = ((d - MIC_METER_MIN_DB) / -MIC_METER_MIN_DB).clamp(0.0, 1.0);
         rect.left() + t * rect.width()
@@ -18764,16 +18923,48 @@ fn mic_level_meter(ui: &mut egui::Ui, db: f32) -> egui::Response {
         );
     }
     painter.rect_stroke(rect, 2.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
-    if db > tx::MIC_LEVEL_FLOOR_DB {
-        ui.weak(format!("{db:+.0} dB"));
+    let mut moved = false;
+    let hover = if let Some(threshold) = vox_threshold {
+        if let Some(pos) = response.interact_pointer_pos().filter(|_| response.clicked() || response.dragged()) {
+            let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            let new = (MIC_METER_MIN_DB + t * -MIC_METER_MIN_DB)
+                .round()
+                .clamp(tx::VOX_THRESHOLD_RANGE_DB.0, tx::VOX_THRESHOLD_RANGE_DB.1);
+            if new != *threshold {
+                *threshold = new;
+                moved = true;
+            }
+        }
+        // The VOX threshold: a bright line across the bar, with a notch
+        // above and below it.
+        let x = x_of(*threshold);
+        let colour = ui.visuals().strong_text_color();
+        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0, colour));
+        for (y, dir) in [(rect.top(), 1.0), (rect.bottom(), -1.0)] {
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x - 3.0, y), egui::pos2(x + 3.0, y), egui::pos2(x, y + 3.0 * dir)],
+                colour,
+                egui::Stroke::NONE,
+            ));
+        }
+        ui.weak(format!("{} dB, VOX {:+.0} dB", level_text(db), threshold));
+        "The peak level of the transmit audio (the TX audio source in Settings -> TX), \
+         after Mic gain, in dB below full scale, shown while receiving too. The line is \
+         the VOX threshold: VOX transmits while the level reaches it. Click or drag on \
+         the bar to move it."
     } else {
-        ui.weak("-- dB");
-    }
-    response.on_hover_text(
+        ui.weak(format!("{} dB", level_text(db)));
         "The peak level of the transmit audio (the TX audio source in Settings -> TX), \
          after Mic gain, in dB below full scale. Shown while receiving too, so you can \
-         set Mic gain before transmitting.",
-    )
+         set Mic gain before transmitting."
+    };
+    response.on_hover_text(hover);
+    moved
+}
+
+/// A Mic level for display: "-12", or "--" with nothing coming in.
+fn level_text(db: f32) -> String {
+    if db > tx::MIC_LEVEL_FLOOR_DB { format!("{db:+.0}") } else { "--".to_string() }
 }
 
 /// scroll_slider_f32_percent with the dB written beside the slider

@@ -236,6 +236,64 @@ pub struct TxDisplay {
     /// receiving too, unlike mic_pk: WDSP's TXA chain only runs while
     /// transmitting. MIC_LEVEL_FLOOR_DB with nothing coming in.
     pub mic_level_db: f32,
+    /// VOX wants to transmit (see VoxDetector): the level reached the
+    /// threshold within the hang time. main.rs's frame_logic keys MOX on
+    /// it, in voice modes only.
+    pub vox_keyed: bool,
+}
+
+/// VOX threshold's default and range, dBFS (after Mic Gain). -20 dB is
+/// Thetis's default.
+pub const VOX_THRESHOLD_DEFAULT_DB: f32 = -20.0;
+pub const VOX_THRESHOLD_RANGE_DB: (f32, f32) = (-60.0, 0.0);
+/// VOX hang time's default and range, ms. 500 ms is Thetis's default
+/// (its DEXP hold); its range is 1-2000.
+pub const VOX_HANG_DEFAULT_MS: u32 = 500;
+pub const VOX_HANG_RANGE_MS: (u32, u32) = (50, 2000);
+/// Audio kept while receiving with VOX on, ms, so the start of the first
+/// word -- the sound that set VOX off -- is sent rather than lost. As
+/// Thetis's VOX lookahead (default 60 ms). Transmit audio is that much
+/// later throughout the transmission.
+const VOX_LOOKAHEAD_MS: usize = 60;
+
+/// VOX: keyed while the level after Mic Gain is at or above the
+/// threshold, and for the hang time after it last was. REAL REQUEST
+/// (2026-12-18). Measured on each block of the transmit audio source,
+/// while receiving (the TX thread's idle branch) and transmitting.
+struct VoxDetector {
+    last_above: Option<Instant>,
+}
+
+impl VoxDetector {
+    fn new_idle() -> Self {
+        VoxDetector { last_above: None }
+    }
+
+    /// `db` is this block's peak after Mic Gain, dBFS. Returns whether
+    /// VOX is keyed.
+    fn update(&mut self, p: &TxParams, db: f32) -> bool {
+        if !p.vox_enabled {
+            self.last_above = None;
+            return false;
+        }
+        if db >= p.vox_threshold_db {
+            self.last_above = Some(Instant::now());
+        }
+        self.last_above
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(p.vox_hang_ms as u64))
+    }
+}
+
+/// A block's peak after Mic Gain, dBFS (MIC_LEVEL_FLOOR_DB for silence).
+fn peak_db(peak: f32, gain: f32) -> f32 {
+    let v = peak * gain;
+    if v > 0.0 { (20.0 * v.log10()).max(MIC_LEVEL_FLOOR_DB) } else { MIC_LEVEL_FLOOR_DB }
+}
+
+/// Drops all but the newest `keep` samples of `q`.
+fn keep_newest<T>(q: &mut VecDeque<T>, keep: usize) {
+    let excess = q.len().saturating_sub(keep);
+    q.drain(..excess);
 }
 
 /// The Mic level meter's floor, dBFS.
@@ -263,8 +321,7 @@ impl MicLevelMeter {
         let now = Instant::now();
         let fallen = self.db - MIC_LEVEL_FALL_DB_PER_S * now.duration_since(self.last).as_secs_f32();
         self.last = now;
-        let db = if peak * gain > 0.0 { 20.0 * (peak * gain).log10() } else { MIC_LEVEL_FLOOR_DB };
-        self.db = db.max(fallen).max(MIC_LEVEL_FLOOR_DB);
+        self.db = peak_db(peak, gain).max(fallen).max(MIC_LEVEL_FLOOR_DB);
         self.db
     }
 }
@@ -454,6 +511,14 @@ pub fn ps_state_name(state: i32) -> String {
 
 #[derive(Copy, Clone)]
 pub struct TxParams {
+    /// VOX (Settings -> TX, the main window's VOX button): see VoxDetector.
+    pub vox_enabled: bool,
+    /// VOX threshold, dBFS, on the Mic level meter's scale (after Mic
+    /// Gain), so it can be drawn on that meter.
+    pub vox_threshold_db: f32,
+    /// How long VOX stays keyed after the level last reached the
+    /// threshold, ms.
+    pub vox_hang_ms: u32,
     pub mode: Mode,
     /// The RX filter's low cut (DemodParams::low_cut_hz), for TX Filter's
     /// "Use RX filter".
@@ -524,6 +589,9 @@ pub struct TxParams {
 impl Default for TxParams {
     fn default() -> Self {
         Self {
+            vox_enabled: false,
+            vox_threshold_db: VOX_THRESHOLD_DEFAULT_DB,
+            vox_hang_ms: VOX_HANG_DEFAULT_MS,
             mode: Mode::Usb,
             low_cut_hz: None,
             // CHANGED (2026-09-08): was 0.5 (-6dB), a deliberately
@@ -2238,6 +2306,8 @@ fn run(
     // consumer side.
     let mut next_chunk = Instant::now();
     let mut mic_level = MicLevelMeter::new();
+    let mut vox = VoxDetector::new_idle();
+    let vox_lookahead = mic_rate.max(0) as usize * VOX_LOOKAHEAD_MS / 1000;
     // PureSignal: when MOX went active most recently -- None while
     // idle. See below for why this matters.
     let mut mox_active_since: Option<Instant> = None;
@@ -2359,9 +2429,10 @@ fn run(
                 crate::radio::tx_end_trace(|| format!("tx: tail done ({kind})"));
                 tail_queued.store(true, Ordering::Relaxed);
             }
-            // The Mic level meter while receiving: the audio that would
-            // be sent, from the source the transmit code below would
-            // choose, before it's dropped.
+            // The Mic level meter and VOX while receiving: the audio that
+            // would be sent, from the source the transmit code below
+            // would choose, before it's dropped.
+            let vox_on;
             {
                 let peak = match tx_audio_source.load(Ordering::Relaxed) {
                     TX_AUDIO_SOURCE_RADIO_MIC => peak_of(radio_mic_audio.lock().unwrap().iter()),
@@ -2376,16 +2447,24 @@ fn run(
                         }
                     }
                 };
-                let db = mic_level.update(peak, params.lock().unwrap().mic_gain);
-                display.lock().unwrap().mic_level_db = db;
+                let p = *params.lock().unwrap();
+                let db = mic_level.update(peak, p.mic_gain);
+                let keyed = vox.update(&p, peak_db(peak, p.mic_gain));
+                let mut d = display.lock().unwrap();
+                d.mic_level_db = db;
+                d.vox_keyed = keyed;
+                vox_on = p.vox_enabled;
             }
             // Not transmitting -- drop any mic/TCI audio that
             // accumulated while idle so the next PTT doesn't start by
             // replaying a backlog of stale audio, and don't burn CPU
-            // running the TXA chain on nothing.
-            mic_buffer.lock().unwrap().clear();
-            tci_tx_audio.lock().unwrap().clear();
-            radio_mic_audio.lock().unwrap().clear();
+            // running the TXA chain on nothing. With VOX on, the newest
+            // VOX_LOOKAHEAD_MS of it is kept instead: when VOX keys,
+            // that's the start of the word that keyed it.
+            let keep = if vox_on { vox_lookahead } else { 0 };
+            keep_newest(&mut mic_buffer.lock().unwrap(), keep);
+            keep_newest(&mut tci_tx_audio.lock().unwrap(), keep);
+            keep_newest(&mut radio_mic_audio.lock().unwrap(), keep);
             // BUG FIX (2026-09-17, real report): main.rs's
             // SpectrumHandle::clear_display already clears tx_spectrum's
             // own IQ input queue on a fresh PTT, but that's a UI-thread
@@ -2520,7 +2599,11 @@ fn run(
                 }
             }
             // No mic audio goes out in CW.
-            display.lock().unwrap().mic_level_db = mic_level.update(0.0, 1.0);
+            {
+                let mut d = display.lock().unwrap();
+                d.mic_level_db = mic_level.update(0.0, 1.0);
+                d.vox_keyed = vox.update(&params.lock().unwrap(), MIC_LEVEL_FLOOR_DB);
+            }
 
             crate::radio::pace_tx(&mut next_chunk, chunk_interval);
             continue;
@@ -2637,7 +2720,11 @@ fn run(
                 }
             }
         }
-        let mic_level_db = mic_level.update(peak_of(chunk.iter()), params.lock().unwrap().mic_gain);
+        let (mic_level_db, vox_keyed) = {
+            let p = *params.lock().unwrap();
+            let peak = peak_of(chunk.iter());
+            (mic_level.update(peak, p.mic_gain), vox.update(&p, peak_db(peak, p.mic_gain)))
+        };
         // TX audio monitor tap -- the exact content about to be fed to
         // WDSP's fexchange0 (post source-selection, pre-processing), so
         // listening to this queue reveals whether a problem is already
@@ -2801,7 +2888,7 @@ fn run(
 
         let mic_pk = processor.meter(wdsp::txaMeterType_TXA_MIC_PK);
         let alc_av = processor.meter(wdsp::txaMeterType_TXA_ALC_AV);
-        *display.lock().unwrap() = TxDisplay { mic_pk, alc_av, mic_level_db };
+        *display.lock().unwrap() = TxDisplay { mic_pk, alc_av, mic_level_db, vox_keyed };
 
         crate::radio::pace_tx(&mut next_chunk, chunk_interval);
     }
@@ -3089,6 +3176,15 @@ impl TxHandle {
 
     pub fn set_mic_gain(&self, gain: f32) {
         self.params.lock().unwrap().mic_gain = gain.max(0.0);
+    }
+
+    /// VOX on or off, its threshold (dBFS, after Mic Gain) and hang time
+    /// (ms) -- see VoxDetector.
+    pub fn set_vox(&self, enabled: bool, threshold_db: f32, hang_ms: u32) {
+        let mut p = self.params.lock().unwrap();
+        p.vox_enabled = enabled;
+        p.vox_threshold_db = threshold_db.clamp(VOX_THRESHOLD_RANGE_DB.0, VOX_THRESHOLD_RANGE_DB.1);
+        p.vox_hang_ms = hang_ms.clamp(VOX_HANG_RANGE_MS.0, VOX_HANG_RANGE_MS.1);
     }
 
     /// See TxParams::filter.
@@ -3714,5 +3810,36 @@ mod mic_level_tests {
         // Never below the floor.
         m.last -= Duration::from_secs(60);
         assert_eq!(m.update(0.0, 1.0), MIC_LEVEL_FLOOR_DB);
+    }
+
+    #[test]
+    fn vox_keys_at_threshold_and_hangs() {
+        let mut p = TxParams::default();
+        let mut v = VoxDetector::new_idle();
+        // Off: never keyed.
+        assert!(!v.update(&p, 0.0));
+        p.vox_enabled = true;
+        p.vox_threshold_db = -20.0;
+        p.vox_hang_ms = 500;
+        assert!(!v.update(&p, -30.0));
+        assert!(v.update(&p, -20.0));
+        // Quiet, within the hang time: still keyed.
+        assert!(v.update(&p, -50.0));
+        // Past it: not.
+        v.last_above = Some(Instant::now() - Duration::from_millis(600));
+        assert!(!v.update(&p, -50.0));
+        // Turned off while keyed: drops at once.
+        assert!(v.update(&p, -10.0));
+        p.vox_enabled = false;
+        assert!(!v.update(&p, -10.0));
+    }
+
+    #[test]
+    fn keep_newest_trims_the_front() {
+        let mut q: VecDeque<u32> = (0..10).collect();
+        keep_newest(&mut q, 3);
+        assert_eq!(q, [7, 8, 9]);
+        keep_newest(&mut q, 0);
+        assert!(q.is_empty());
     }
 }
