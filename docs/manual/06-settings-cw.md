@@ -1,4 +1,4 @@
-[← Audio](05-settings-audio.md) | [Index](README.md) | [Diversity →](07-diversity.md)
+[← Audio devices](05-settings-audio.md) | [Index](README.md) | [Diversity →](07-diversity.md)
 
 # Settings: CW
 
@@ -92,4 +92,4 @@ pick up a change straight away.
 
 ---
 
-[← Audio](05-settings-audio.md) | [Index](README.md) | [Diversity →](07-diversity.md)
+[← Audio devices](05-settings-audio.md) | [Index](README.md) | [Diversity →](07-diversity.md)

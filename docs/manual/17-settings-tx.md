@@ -194,6 +194,14 @@ transmitting (a program fault): after 2 seconds the radio unkeys, rather
 than staying on the air sending silence. The terminal says
 `tx: watchdog: ...` if it happens.
 
+## Local mic: Input device
+
+Under Enable Transmit, after a divider: which of this computer's sound
+inputs is the local mic -- **(System Default)**, a USB microphone, or a
+virtual cable feeding TX audio from another program. See [Audio
+devices](05-settings-audio.md#tx-audio-input-device) for the details.
+(It was in an Audio tab of its own before vX.Y.Z.)
+
 ## TX audio source
 
 Chooses where TX audio comes from:
@@ -205,6 +213,9 @@ Chooses where TX audio comes from:
 - **Local Mic (ignore TCI audio)** -- always use this computer's local
   microphone, ignoring both the radio's mic input and TCI audio. Useful as
   a workaround if a particular TCI client's audio streaming has problems.
+
+**Mic gain**, below the TX audio source, is the same slider as the main
+window's: the gain applied to the TX audio, -60 to +40 dB.
 
 **Mic level**, below it, is the same meter as the main window's **Mic**
 (see [the main window](02-main-window.md)): the peak level of the

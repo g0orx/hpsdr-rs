@@ -3519,7 +3519,6 @@ fn midi_feedback(connected: &mut ConnectedState) {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum SettingsTab {
     Network,
-    Audio,
     Cw,
     Agc,
     Spectrum,
@@ -4316,7 +4315,7 @@ struct ConnectedState {
     /// the radio's own mic don't need one -- with `mic_buffer` empty.
     mic_input: Option<MicInput>,
     /// What MicInput fills and the TX chain reads; kept so choosing an
-    /// input device in Settings -> Audio can start one when there was
+    /// input device in Settings -> TX can start one when there was
     /// none.
     mic_buffer: Arc<Mutex<VecDeque<f32>>>,
     /// Selected input device name for `mic_input` above (Settings ->
@@ -4946,7 +4945,7 @@ fn picker_label(saved: Option<&str>, devices: &[String]) -> String {
     }
 }
 
-/// Under an audio picker in Settings -> Audio: the device actually in use,
+/// Under an audio picker in Settings -> RX/TX: the device actually in use,
 /// and a warning when the saved one wasn't found and the system default
 /// stands in. REAL REPORT (issue #18, Windows 11): a renamed USB mic left
 /// TX audio coming from a different mic, with nothing on screen saying so.
@@ -11547,7 +11546,6 @@ impl eframe::App for HpsdrApp {
                                 for (tab, label) in [
                                     (SettingsTab::About, "About"),
                                     (SettingsTab::Antenna, "Antenna"),
-                                    (SettingsTab::Audio, "Audio"),
                                     (SettingsTab::Controller, "Controller"),
                                     (SettingsTab::Cw, "CW"),
                                     (SettingsTab::Spectrum, "Display"),
@@ -12815,175 +12813,6 @@ impl eframe::App for HpsdrApp {
                                     ));
                                 }
 
-                                SettingsTab::Audio => {
-                                    ui.label("RX audio:");
-                                    ui.horizontal(|ui| {
-                                        ui.label("Output device:");
-                                        let devices = audio::device_lists().0;
-                                        let fell_back =
-                                            connected.audio_output.as_ref().is_some_and(|o| o.fell_back());
-                                        let current_label =
-                                            picker_label(connected.audio_output_device.as_deref(), &devices);
-                                        egui::ComboBox::from_id_salt("main_audio_output_device")
-                                            .selected_text(current_label)
-                                            .show_ui(ui, |ui| {
-                                                if ui
-                                                    .selectable_label(
-                                                        connected.audio_output_device.is_none(),
-                                                        "(System Default)",
-                                                    )
-                                                    .clicked()
-                                                    && connected.audio_output_device.is_some()
-                                                {
-                                                    connected.audio_output_device = None;
-                                                    connected.audio_output =
-                                                        AudioOutput::start(
-                                                        Arc::clone(&connected.spectrum.audio_out),
-                                                        None,
-                                                        Some(Arc::clone(&connected.cw_sidetone.tone)),
-                                                    )
-                                                    .ok();
-                                                    settings_changed = true;
-                                                }
-                                                for name in &devices {
-                                                    let selected =
-                                                        connected.audio_output_device.as_deref() == Some(name.as_str());
-                                                    // Picking the saved device again retries it after a
-                                                    // fallback (e.g. it's been plugged back in).
-                                                    if ui.selectable_label(selected, name).clicked()
-                                                        && (!selected || fell_back)
-                                                    {
-                                                        connected.audio_output_device = Some(name.clone());
-                                                        connected.audio_output = AudioOutput::start(
-                                                            Arc::clone(&connected.spectrum.audio_out),
-                                                            Some(name),
-                                                            Some(Arc::clone(&connected.cw_sidetone.tone)),
-                                                        )
-                                                        .ok();
-                                                        settings_changed = true;
-                                                    }
-                                                }
-                                                let off = audio_output_off(connected.audio_output_device.as_deref());
-                                                if ui
-                                                    .selectable_label(off, NO_AUDIO_OUTPUT)
-                                                    .on_hover_text(
-                                                        "Nothing plays on this computer: listen on the radio's \
-                                                         own speaker or headphones (Settings \u{2192} RX \u{2192} \
-                                                         Send RX audio to radio). Recording and TCI audio \
-                                                         carry on.",
-                                                    )
-                                                    .clicked()
-                                                    && !off
-                                                {
-                                                    connected.audio_output_device = Some(NO_AUDIO_OUTPUT.to_string());
-                                                    connected.audio_output = None;
-                                                    settings_changed = true;
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(
-                                                "Where local RX audio plays -- e.g. a virtual cable \
-                                                 (VB-Audio Virtual Cable on Windows) to feed a decoder \
-                                                 like WSJT-X instead of/alongside real speakers.",
-                                            );
-                                    });
-                                    if audio_output_off(connected.audio_output_device.as_deref()) {
-                                        if connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed) {
-                                            ui.weak("RX audio plays only on the radio.");
-                                        } else {
-                                            ui.colored_label(
-                                                ui.visuals().warn_fg_color,
-                                                "No RX audio anywhere: turn on Settings \u{2192} RX \u{2192} \
-                                                 Send RX audio to radio to hear it on the radio.",
-                                            );
-                                        }
-                                    } else {
-                                        audio_device_status(
-                                            ui,
-                                            connected.audio_output_device.as_deref(),
-                                            connected.audio_output.as_ref().map(|o| (o.device(), o.fell_back())),
-                                            true,
-                                        );
-                                    }
-                                    if audio::sound_server_unreachable() {
-                                        ui.colored_label(
-                                            ui.visuals().warn_fg_color,
-                                            "PipeWire is running, but ALSA can't reach it, so (System Default) \
-                                             plays to the first sound card. Install pipewire-alsa \
-                                             (sudo apt install pipewire-alsa) and restart hpsdr-rs.",
-                                        );
-                                    }
-
-                                    ui.add_space(8.0);
-                                    ui.separator();
-                                    ui.add_space(8.0);
-
-                                    ui.label("TX audio:");
-                                    ui.horizontal(|ui| {
-                                        ui.label("Input device:");
-                                        let devices = audio::device_lists().1;
-                                        let fell_back =
-                                            connected.mic_input.as_ref().is_some_and(|m| m.fell_back());
-                                        let current_label =
-                                            picker_label(connected.mic_input_device.as_deref(), &devices);
-                                        egui::ComboBox::from_id_salt("main_mic_input_device")
-                                            .selected_text(current_label)
-                                            .show_ui(ui, |ui| {
-                                                if ui
-                                                    .selectable_label(
-                                                        connected.mic_input_device.is_none(),
-                                                        "(System Default)",
-                                                    )
-                                                    .clicked()
-                                                    && connected.mic_input_device.is_some()
-                                                {
-                                                    connected.mic_input_device = None;
-                                                    if connected.tx_handle.is_some() {
-                                                        connected.mic_input = None;
-                                                        let buffer = Arc::clone(&connected.mic_buffer);
-                                                        match MicInput::start(buffer, None) {
-                                                            Ok(new_mic) => connected.mic_input = Some(new_mic),
-                                                            Err(e) => eprintln!("mic input unavailable: {e}"),
-                                                        }
-                                                    }
-                                                    settings_changed = true;
-                                                }
-                                                for name in &devices {
-                                                    let selected =
-                                                        connected.mic_input_device.as_deref() == Some(name.as_str());
-                                                    if ui.selectable_label(selected, name).clicked()
-                                                        && (!selected || fell_back)
-                                                    {
-                                                        connected.mic_input_device = Some(name.clone());
-                                                        if connected.tx_handle.is_some() {
-                                                            connected.mic_input = None;
-                                                            let buffer = Arc::clone(&connected.mic_buffer);
-                                                            match MicInput::start(buffer, Some(name)) {
-                                                                Ok(new_mic) => connected.mic_input = Some(new_mic),
-                                                                Err(e) => eprintln!("mic input unavailable: {e}"),
-                                                            }
-                                                        }
-                                                        settings_changed = true;
-                                                    }
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(
-                                                "Where TX audio is captured from -- e.g. a virtual cable \
-                                                 (VB-Audio Virtual Cable on Windows) to feed TX audio from \
-                                                 another application instead of a real mic.",
-                                            );
-                                    });
-                                    if connected.tx_handle.is_some() {
-                                        audio_device_status(
-                                            ui,
-                                            connected.mic_input_device.as_deref(),
-                                            connected.mic_input.as_ref().map(|m| (m.device(), m.fell_back())),
-                                            false,
-                                        );
-                                    }
-                                }
-
                                 SettingsTab::Cw => {
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
@@ -13570,6 +13399,108 @@ impl eframe::App for HpsdrApp {
                                         );
                                         ui.separator();
                                     }
+
+                                    // Where this computer plays RX audio (moved from the
+                                    // old Audio tab), next to sending it to the radio.
+                                    ui.label("RX audio:");
+                                    ui.horizontal(|ui| {
+                                        ui.label("Output device:");
+                                        let devices = audio::device_lists().0;
+                                        let fell_back =
+                                            connected.audio_output.as_ref().is_some_and(|o| o.fell_back());
+                                        let current_label =
+                                            picker_label(connected.audio_output_device.as_deref(), &devices);
+                                        egui::ComboBox::from_id_salt("main_audio_output_device")
+                                            .selected_text(current_label)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        connected.audio_output_device.is_none(),
+                                                        "(System Default)",
+                                                    )
+                                                    .clicked()
+                                                    && connected.audio_output_device.is_some()
+                                                {
+                                                    connected.audio_output_device = None;
+                                                    connected.audio_output =
+                                                        AudioOutput::start(
+                                                        Arc::clone(&connected.spectrum.audio_out),
+                                                        None,
+                                                        Some(Arc::clone(&connected.cw_sidetone.tone)),
+                                                    )
+                                                    .ok();
+                                                    settings_changed = true;
+                                                }
+                                                for name in &devices {
+                                                    let selected =
+                                                        connected.audio_output_device.as_deref() == Some(name.as_str());
+                                                    // Picking the saved device again retries it after a
+                                                    // fallback (e.g. it's been plugged back in).
+                                                    if ui.selectable_label(selected, name).clicked()
+                                                        && (!selected || fell_back)
+                                                    {
+                                                        connected.audio_output_device = Some(name.clone());
+                                                        connected.audio_output = AudioOutput::start(
+                                                            Arc::clone(&connected.spectrum.audio_out),
+                                                            Some(name),
+                                                            Some(Arc::clone(&connected.cw_sidetone.tone)),
+                                                        )
+                                                        .ok();
+                                                        settings_changed = true;
+                                                    }
+                                                }
+                                                let off = audio_output_off(connected.audio_output_device.as_deref());
+                                                if ui
+                                                    .selectable_label(off, NO_AUDIO_OUTPUT)
+                                                    .on_hover_text(
+                                                        "Nothing plays on this computer: listen on the radio's \
+                                                         own speaker or headphones (Settings \u{2192} RX \u{2192} \
+                                                         Send RX audio to radio). Recording and TCI audio \
+                                                         carry on.",
+                                                    )
+                                                    .clicked()
+                                                    && !off
+                                                {
+                                                    connected.audio_output_device = Some(NO_AUDIO_OUTPUT.to_string());
+                                                    connected.audio_output = None;
+                                                    settings_changed = true;
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(
+                                                "Where local RX audio plays -- e.g. a virtual cable \
+                                                 (VB-Audio Virtual Cable on Windows) to feed a decoder \
+                                                 like WSJT-X instead of/alongside real speakers.",
+                                            );
+                                    });
+                                    if audio_output_off(connected.audio_output_device.as_deref()) {
+                                        if connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed) {
+                                            ui.weak("RX audio plays only on the radio.");
+                                        } else {
+                                            ui.colored_label(
+                                                ui.visuals().warn_fg_color,
+                                                "No RX audio anywhere: turn on Settings \u{2192} RX \u{2192} \
+                                                 Send RX audio to radio to hear it on the radio.",
+                                            );
+                                        }
+                                    } else {
+                                        audio_device_status(
+                                            ui,
+                                            connected.audio_output_device.as_deref(),
+                                            connected.audio_output.as_ref().map(|o| (o.device(), o.fell_back())),
+                                            true,
+                                        );
+                                    }
+                                    if audio::sound_server_unreachable() {
+                                        ui.colored_label(
+                                            ui.visuals().warn_fg_color,
+                                            "PipeWire is running, but ALSA can't reach it, so (System Default) \
+                                             plays to the first sound card. Install pipewire-alsa \
+                                             (sudo apt install pipewire-alsa) and restart hpsdr-rs.",
+                                        );
+                                    }
+
+                                    ui.add_space(8.0);
 
                                     // Streams the main receiver's demodulated audio back to the
                                     // radio's own local audio output (a headphone/speaker jack
@@ -14715,6 +14646,76 @@ impl eframe::App for HpsdrApp {
                                     }
                                     }
 
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+
+                                    // This computer's mic (moved from the old Audio tab).
+                                    ui.label("Local mic:");
+                                    ui.horizontal(|ui| {
+                                        ui.label("Input device:");
+                                        let devices = audio::device_lists().1;
+                                        let fell_back =
+                                            connected.mic_input.as_ref().is_some_and(|m| m.fell_back());
+                                        let current_label =
+                                            picker_label(connected.mic_input_device.as_deref(), &devices);
+                                        egui::ComboBox::from_id_salt("main_mic_input_device")
+                                            .selected_text(current_label)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        connected.mic_input_device.is_none(),
+                                                        "(System Default)",
+                                                    )
+                                                    .clicked()
+                                                    && connected.mic_input_device.is_some()
+                                                {
+                                                    connected.mic_input_device = None;
+                                                    if connected.tx_handle.is_some() {
+                                                        connected.mic_input = None;
+                                                        let buffer = Arc::clone(&connected.mic_buffer);
+                                                        match MicInput::start(buffer, None) {
+                                                            Ok(new_mic) => connected.mic_input = Some(new_mic),
+                                                            Err(e) => eprintln!("mic input unavailable: {e}"),
+                                                        }
+                                                    }
+                                                    settings_changed = true;
+                                                }
+                                                for name in &devices {
+                                                    let selected =
+                                                        connected.mic_input_device.as_deref() == Some(name.as_str());
+                                                    if ui.selectable_label(selected, name).clicked()
+                                                        && (!selected || fell_back)
+                                                    {
+                                                        connected.mic_input_device = Some(name.clone());
+                                                        if connected.tx_handle.is_some() {
+                                                            connected.mic_input = None;
+                                                            let buffer = Arc::clone(&connected.mic_buffer);
+                                                            match MicInput::start(buffer, Some(name)) {
+                                                                Ok(new_mic) => connected.mic_input = Some(new_mic),
+                                                                Err(e) => eprintln!("mic input unavailable: {e}"),
+                                                            }
+                                                        }
+                                                        settings_changed = true;
+                                                    }
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(
+                                                "Where TX audio is captured from -- e.g. a virtual cable \
+                                                 (VB-Audio Virtual Cable on Windows) to feed TX audio from \
+                                                 another application instead of a real mic.",
+                                            );
+                                    });
+                                    if connected.tx_handle.is_some() {
+                                        audio_device_status(
+                                            ui,
+                                            connected.mic_input_device.as_deref(),
+                                            connected.mic_input.as_ref().map(|m| (m.device(), m.fell_back())),
+                                            false,
+                                        );
+                                    }
+
                                     // TX audio source selection -- see
                                     // radio::RadioSession::tx_audio_source's
                                     // doc comment. Auto (existing TCI-
@@ -14758,6 +14759,32 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
 
+                                    // Mic gain, as in the main window, beside the
+                                    // Mic level meter it's set by.
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Mic gain:");
+                                        let mut mic_gain = connected.mic_gain;
+                                        if scroll_slider_f32_percent_db_beside(
+                                            ui,
+                                            &mut connected.slider_scroll_accum,
+                                            &mut mic_gain,
+                                            MIC_GAIN_DB_RANGE.0,
+                                            MIC_GAIN_DB_RANGE.1,
+                                            1.0,
+                                        ) {
+                                            connected.mic_gain = mic_gain;
+                                            if let Some(tx) = &connected.tx_handle {
+                                                tx.set_mic_gain(mic_gain);
+                                            }
+                                            settings_changed = true;
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "The same as the main window's Mic gain: the gain applied to the TX audio \
+                                         source. Set it with the Mic level meter below.",
+                                    );
                                     if let Some(db) =
                                         connected.tx_handle.as_ref().map(|tx| tx.display.lock().unwrap().mic_level_db)
                                     {
@@ -15217,7 +15244,7 @@ impl eframe::App for HpsdrApp {
                                     // comment. HermesLite/HermesLite2
                                     // have their own separate "HL2+
                                     // Audio Codec" addon concept
-                                    // (Settings -> Audio) and no Alex
+                                    // (Settings -> RX) and no Alex
                                     // front end at all, so this whole
                                     // selector (and everything it
                                     // gates) is hidden there, same
@@ -20935,14 +20962,9 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
         // -- fall back to AGC if this is ever somehow selected.
         SettingsTab::Network => rx.settings_tab = SettingsTab::Agc,
 
-        // No standalone Audio tab for extra receivers -- this receiver's
-        // own Output device picker lives inline at the bottom of its RX
-        // tab below (and it has no mic/TX concept at all) -- redirect
-        // same as Network.
-        SettingsTab::Audio => rx.settings_tab = SettingsTab::Agc,
         // CW Pitch is a single global setting (spectrum::cw_pitch_hz),
         // not per-receiver -- no separate CW tab for extra receivers,
-        // redirect same as Audio/Network above.
+        // redirect same as Network above.
         SettingsTab::Cw => rx.settings_tab = SettingsTab::Agc,
 
         // TX (and PA Calibration/PureSignal, split out of it) are all
