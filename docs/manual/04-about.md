@@ -1,4 +1,4 @@
-[← Extra Receivers](03-extra-receivers.md) | [Index](README.md) | [Audio →](05-settings-audio.md)
+[← Extra Receivers](03-extra-receivers.md) | [Index](README.md) | [Audio devices →](05-settings-audio.md)
 
 # Settings: About
 
@@ -59,4 +59,4 @@ setting carried over from deskHPSDR. WDSP's own reference manual,
 
 ---
 
-[← Extra Receivers](03-extra-receivers.md) | [Index](README.md) | [Audio →](05-settings-audio.md)
+[← Extra Receivers](03-extra-receivers.md) | [Index](README.md) | [Audio devices →](05-settings-audio.md)

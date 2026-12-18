@@ -1,5 +1,5 @@
 /*
-    PipeWire's (or PulseAudio's) own devices, for the Settings -> Audio
+    PipeWire's (or PulseAudio's) own devices, for the Settings -> RX/TX
     pickers on Linux.
 
     cpal 0.17 lists and opens ALSA devices only, and a virtual sink made in

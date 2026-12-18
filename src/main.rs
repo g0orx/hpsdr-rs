@@ -2055,6 +2055,25 @@ fn push_tx_settings(tx: &TxHandle, connected: &ConnectedState) {
     tx.set_cessb_enabled(connected.tx_cessb_enabled);
     tx.set_filter(connected.tx_filter.edges());
     tx.set_tune_on_dial(connected.tune_on_dial);
+    tx.set_vox(connected.vox_enabled, connected.vox_threshold_db, connected.vox_hang_ms);
+    tx.set_antivox(connected.antivox_enabled, connected.antivox_gain_db);
+    tx.set_vox_guard(connected.vox_guard_ms);
+}
+
+/// VOX's settings to the transmitter, after any change to them.
+fn push_vox(connected: &ConnectedState) {
+    if let Some(tx) = &connected.tx_handle {
+        tx.set_vox(connected.vox_enabled, connected.vox_threshold_db, connected.vox_hang_ms);
+        tx.set_antivox(connected.antivox_enabled, connected.antivox_gain_db);
+        tx.set_vox_guard(connected.vox_guard_ms);
+    }
+}
+
+/// The modes VOX keys in: voice and digital, as Thetis (not CW, which
+/// has its own break-in, nor the receive-only ones).
+fn vox_mode(mode: spectrum::Mode) -> bool {
+    use spectrum::Mode::*;
+    matches!(mode, Lsb | Usb | Dsb | Am | Sam | Fmn | Digl | Digu)
 }
 
 /// The TX settings as they are now, as a profile named `name`.
@@ -3504,7 +3523,6 @@ fn midi_feedback(connected: &mut ConnectedState) {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum SettingsTab {
     Network,
-    Audio,
     Cw,
     Agc,
     Spectrum,
@@ -4301,7 +4319,7 @@ struct ConnectedState {
     /// the radio's own mic don't need one -- with `mic_buffer` empty.
     mic_input: Option<MicInput>,
     /// What MicInput fills and the TX chain reads; kept so choosing an
-    /// input device in Settings -> Audio can start one when there was
+    /// input device in Settings -> TX can start one when there was
     /// none.
     mic_buffer: Arc<Mutex<VecDeque<f32>>>,
     /// Selected input device name for `mic_input` above (Settings ->
@@ -4338,6 +4356,20 @@ struct ConnectedState {
     /// Settings -> TX's Monitor TX Audio level, as mic_gain: tracked here
     /// so it survives TX being re-armed, written through to TxHandle.
     tx_monitor_volume: f32,
+    /// VOX (the main window's VOX button, Settings -> TX): see
+    /// tx::VoxDetector and frame_logic. Off at every start -- a mic or
+    /// a noisy room mustn't key the transmitter before you've chosen to
+    /// -- while the threshold and hang time are saved with the radio.
+    vox_enabled: bool,
+    vox_threshold_db: f32,
+    vox_hang_ms: u32,
+    /// Anti-VOX (Settings -> TX): see tx::VoxDetector. Saved with the
+    /// radio.
+    antivox_enabled: bool,
+    antivox_gain_db: f32,
+    /// VOX's unkey guard, ms (Settings -> TX): see tx::VoxDetector.
+    /// Saved with the radio.
+    vox_guard_ms: u32,
     /// Cached UI copy of session.tci_tx_gain -- see that field's doc
     /// comment (radio.rs) for what it does. Written through to the
     /// live Arc<Mutex<f32>> on change, same "cache here, write-through"
@@ -4536,6 +4568,16 @@ struct ConnectedState {
     radio_ptt_mox: bool,
     /// The radio's PTT input as last seen, for its edges.
     radio_ptt_was: bool,
+    /// MOX was keyed by VOX -- VOX dropping unkeys only then, as
+    /// radio_ptt_mox.
+    vox_mox: bool,
+    /// VOX has just unkeyed and its TX tail delay is running: the
+    /// session's mox_generation as its set_mox(false) left it. Speech
+    /// in the tail takes the transmission back (set_mox(true) cancels
+    /// the tail) rather than letting it drop and keying again -- but
+    /// only while the generation is unchanged, so not once anything
+    /// else has keyed or unkeyed meanwhile.
+    vox_tail: Option<u32>,
     /// When the CURRENT continuous streak of the key/paddle contacts
     /// (session.cw_paddle_contacts) being closed began -- None whenever
     /// they're open. Used
@@ -4921,7 +4963,7 @@ fn picker_label(saved: Option<&str>, devices: &[String]) -> String {
     }
 }
 
-/// Under an audio picker in Settings -> Audio: the device actually in use,
+/// Under an audio picker in Settings -> RX/TX: the device actually in use,
 /// and a warning when the saved one wasn't found and the system default
 /// stands in. REAL REPORT (issue #18, Windows 11): a renamed USB mic left
 /// TX audio coming from a different mic, with nothing on screen saying so.
@@ -5965,6 +6007,22 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
             // ALC headroom); 1.0 (0dB/unity) confirmed working.
             let mic_gain = cfg.mic_gain.unwrap_or(1.0);
             let tx_monitor_volume = cfg.tx_monitor_volume.unwrap_or(1.0).clamp(0.0, 1.0);
+            let vox_threshold_db = cfg
+                .vox_threshold_db
+                .unwrap_or(tx::VOX_THRESHOLD_DEFAULT_DB)
+                .clamp(tx::VOX_THRESHOLD_RANGE_DB.0, tx::VOX_THRESHOLD_RANGE_DB.1);
+            let vox_hang_ms = cfg
+                .vox_hang_ms
+                .unwrap_or(tx::VOX_HANG_DEFAULT_MS)
+                .clamp(tx::VOX_HANG_RANGE_MS.0, tx::VOX_HANG_RANGE_MS.1);
+            let antivox_gain_db = cfg
+                .antivox_gain_db
+                .unwrap_or(tx::ANTIVOX_GAIN_DEFAULT_DB)
+                .clamp(tx::ANTIVOX_GAIN_RANGE_DB.0, tx::ANTIVOX_GAIN_RANGE_DB.1);
+            let vox_guard_ms = cfg
+                .vox_guard_ms
+                .unwrap_or(tx::VOX_GUARD_DEFAULT_MS)
+                .clamp(tx::VOX_GUARD_RANGE_MS.0, tx::VOX_GUARD_RANGE_MS.1);
             let tx_defaults = tx::TxParams::default();
             let tx_eq = cfg.tx_eq.unwrap_or(tx_defaults.eq);
             let tx_compressor_enabled = cfg.tx_compressor_enabled.unwrap_or(tx_defaults.compressor_enabled);
@@ -6351,6 +6409,12 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 tx_profile: cfg.tx_profile.clone(),
                 tx_profile_name: String::new(),
                 tx_monitor_volume,
+                vox_enabled: false,
+                vox_threshold_db,
+                vox_hang_ms,
+                antivox_enabled: cfg.antivox_enabled.unwrap_or(false),
+                antivox_gain_db,
+                vox_guard_ms,
                 tci_tx_gain,
                 ps_enabled,
                 ps_oneshot: false,
@@ -6445,6 +6509,8 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 cw_break_in_active: false,
                 radio_ptt_mox: false,
                 radio_ptt_was: false,
+                vox_mox: false,
+                vox_tail: None,
                 cw_ptt_continuous_since: None,
                 cw_stuck_key_lockout: false,
                 cw_text_messages: cfg.cw_text_messages.clone().map(|m| m.unwrap_or_default()),
@@ -6709,6 +6775,46 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
         connected.radio_ptt_mox = false;
     }
     connected.radio_ptt_was = radio_keyed;
+    // VOX (see tx::VoxDetector): keys and unkeys MOX as the radio's PTT
+    // input does, and likewise only unkeys what it keyed, so it can't
+    // end a MOX from the button, spacebar, Tune or CAT/TCI. Not while
+    // something else has MOX.
+    let vox_keyed = connected.vox_enabled
+        && vox_mode(connected.spectrum.mode())
+        && connected.tx_handle.as_ref().is_some_and(|tx| tx.display.lock().unwrap().vox_keyed);
+    // VOX's own tail is over, or something else took MOX meanwhile.
+    if connected.vox_tail.is_some_and(|generation| {
+        !connected.session.mox_active() || connected.session.mox_generation() != generation
+    }) {
+        connected.vox_tail = None;
+    }
+    if vox_keyed {
+        if connected.vox_tail.is_some() && connected.tx_enabled {
+            // Speech again within VOX's own TX tail: carry on.
+            connected.session.set_mox(true);
+            connected.vox_mox = true;
+            connected.vox_tail = None;
+        } else if !connected.vox_mox
+            && !connected.session.mox_active()
+            && connected.tx_enabled
+            && tx_frequency_allowed(
+                connected.session.tx_frequency_hz.load(Ordering::Relaxed),
+                connected.allow_out_of_band_tx.load(Ordering::Relaxed),
+            )
+        {
+            connected.session.set_mox(true);
+            connected.vox_mox = true;
+        }
+    } else if connected.vox_mox {
+        connected.session.set_mox(false);
+        connected.vox_mox = false;
+        if connected.session.mox_active() {
+            connected.vox_tail = Some(connected.session.mox_generation());
+        }
+    }
+    if connected.vox_mox && !connected.session.mox_active() {
+        connected.vox_mox = false;
+    }
     // A stale true must never survive mox dropping for some
     // OTHER reason (manual PTT toggle, Tune ending, a
     // disconnect, etc.) -- otherwise a later, unrelated
@@ -9051,10 +9157,25 @@ impl eframe::App for HpsdrApp {
                     // power swing (steady on Tune's flat tone, bouncing
                     // on a real WSJT-X transmission) didn't correlate
                     // with any DUC IQ queue/mic buffer underrun log.
+                    // The Mic level bar works while receiving too (see
+                    // tx::TxDisplay::mic_level_db).
                     if connected.tx_enabled {
                         if let Some(tx) = &connected.tx_handle {
                             let disp = *tx.display.lock().unwrap();
-                            ui.weak(format!("Mic level: {:.3}    ALC: {:.1}", disp.mic_pk, disp.alc_av));
+                            ui.horizontal(|ui| {
+                                ui.label("Mic:");
+                                let mut threshold = connected.vox_threshold_db;
+                                if mic_level_meter(ui, disp.mic_level_db, connected.vox_enabled.then_some(&mut threshold)) {
+                                    connected.vox_threshold_db = threshold;
+                                    push_vox(connected);
+                                    settings_changed = true;
+                                }
+                                if connected.session.mox_active() {
+                                    ui.weak(format!("ALC: {:.1}", disp.alc_av));
+                                }
+                            });
+                            // Keep it moving while receiving.
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                         }
                     }
                     });
@@ -9373,6 +9494,30 @@ impl eframe::App for HpsdrApp {
                                 });
                             if mox_resp.clicked() {
                                 connected.session.set_mox(!mox_now);
+                            }
+                            // VOX on/off (see frame_logic); threshold and
+                            // hang in Settings -> TX.
+                            let (vox_color, vox_text) = toggle_colours(
+                                ui,
+                                connected.vox_enabled.then_some(egui::Color32::from_rgb(60, 140, 60)),
+                            );
+                            let vox_resp = ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("VOX").strong().color(vox_text))
+                                        .fill(vox_color)
+                                        .min_size(egui::vec2(50.0, 32.0)),
+                                )
+                                .on_hover_text(if vox_mode(connected.spectrum.mode()) {
+                                    "Voice-operated transmit: transmits while the Mic level reaches the VOX \
+                                     threshold (the line on the Mic meter: click or drag there to move it), \
+                                     and for the hang time after. Threshold and hang in Settings -> TX."
+                                } else {
+                                    "Voice-operated transmit -- not in this mode: VOX keys in voice and \
+                                     digital modes, not CW."
+                                });
+                            if vox_resp.clicked() {
+                                connected.vox_enabled = !connected.vox_enabled;
+                                push_vox(connected);
                             }
                             // The transverter transmitted on has Disable PA
                             // set: say so, since the power meter then reads
@@ -11446,7 +11591,6 @@ impl eframe::App for HpsdrApp {
                                 for (tab, label) in [
                                     (SettingsTab::About, "About"),
                                     (SettingsTab::Antenna, "Antenna"),
-                                    (SettingsTab::Audio, "Audio"),
                                     (SettingsTab::Controller, "Controller"),
                                     (SettingsTab::Cw, "CW"),
                                     (SettingsTab::Spectrum, "Display"),
@@ -12714,175 +12858,6 @@ impl eframe::App for HpsdrApp {
                                     ));
                                 }
 
-                                SettingsTab::Audio => {
-                                    ui.label("RX audio:");
-                                    ui.horizontal(|ui| {
-                                        ui.label("Output device:");
-                                        let devices = audio::device_lists().0;
-                                        let fell_back =
-                                            connected.audio_output.as_ref().is_some_and(|o| o.fell_back());
-                                        let current_label =
-                                            picker_label(connected.audio_output_device.as_deref(), &devices);
-                                        egui::ComboBox::from_id_salt("main_audio_output_device")
-                                            .selected_text(current_label)
-                                            .show_ui(ui, |ui| {
-                                                if ui
-                                                    .selectable_label(
-                                                        connected.audio_output_device.is_none(),
-                                                        "(System Default)",
-                                                    )
-                                                    .clicked()
-                                                    && connected.audio_output_device.is_some()
-                                                {
-                                                    connected.audio_output_device = None;
-                                                    connected.audio_output =
-                                                        AudioOutput::start(
-                                                        Arc::clone(&connected.spectrum.audio_out),
-                                                        None,
-                                                        Some(Arc::clone(&connected.cw_sidetone.tone)),
-                                                    )
-                                                    .ok();
-                                                    settings_changed = true;
-                                                }
-                                                for name in &devices {
-                                                    let selected =
-                                                        connected.audio_output_device.as_deref() == Some(name.as_str());
-                                                    // Picking the saved device again retries it after a
-                                                    // fallback (e.g. it's been plugged back in).
-                                                    if ui.selectable_label(selected, name).clicked()
-                                                        && (!selected || fell_back)
-                                                    {
-                                                        connected.audio_output_device = Some(name.clone());
-                                                        connected.audio_output = AudioOutput::start(
-                                                            Arc::clone(&connected.spectrum.audio_out),
-                                                            Some(name),
-                                                            Some(Arc::clone(&connected.cw_sidetone.tone)),
-                                                        )
-                                                        .ok();
-                                                        settings_changed = true;
-                                                    }
-                                                }
-                                                let off = audio_output_off(connected.audio_output_device.as_deref());
-                                                if ui
-                                                    .selectable_label(off, NO_AUDIO_OUTPUT)
-                                                    .on_hover_text(
-                                                        "Nothing plays on this computer: listen on the radio's \
-                                                         own speaker or headphones (Settings \u{2192} RX \u{2192} \
-                                                         Send RX audio to radio). Recording and TCI audio \
-                                                         carry on.",
-                                                    )
-                                                    .clicked()
-                                                    && !off
-                                                {
-                                                    connected.audio_output_device = Some(NO_AUDIO_OUTPUT.to_string());
-                                                    connected.audio_output = None;
-                                                    settings_changed = true;
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(
-                                                "Where local RX audio plays -- e.g. a virtual cable \
-                                                 (VB-Audio Virtual Cable on Windows) to feed a decoder \
-                                                 like WSJT-X instead of/alongside real speakers.",
-                                            );
-                                    });
-                                    if audio_output_off(connected.audio_output_device.as_deref()) {
-                                        if connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed) {
-                                            ui.weak("RX audio plays only on the radio.");
-                                        } else {
-                                            ui.colored_label(
-                                                ui.visuals().warn_fg_color,
-                                                "No RX audio anywhere: turn on Settings \u{2192} RX \u{2192} \
-                                                 Send RX audio to radio to hear it on the radio.",
-                                            );
-                                        }
-                                    } else {
-                                        audio_device_status(
-                                            ui,
-                                            connected.audio_output_device.as_deref(),
-                                            connected.audio_output.as_ref().map(|o| (o.device(), o.fell_back())),
-                                            true,
-                                        );
-                                    }
-                                    if audio::sound_server_unreachable() {
-                                        ui.colored_label(
-                                            ui.visuals().warn_fg_color,
-                                            "PipeWire is running, but ALSA can't reach it, so (System Default) \
-                                             plays to the first sound card. Install pipewire-alsa \
-                                             (sudo apt install pipewire-alsa) and restart hpsdr-rs.",
-                                        );
-                                    }
-
-                                    ui.add_space(8.0);
-                                    ui.separator();
-                                    ui.add_space(8.0);
-
-                                    ui.label("TX audio:");
-                                    ui.horizontal(|ui| {
-                                        ui.label("Input device:");
-                                        let devices = audio::device_lists().1;
-                                        let fell_back =
-                                            connected.mic_input.as_ref().is_some_and(|m| m.fell_back());
-                                        let current_label =
-                                            picker_label(connected.mic_input_device.as_deref(), &devices);
-                                        egui::ComboBox::from_id_salt("main_mic_input_device")
-                                            .selected_text(current_label)
-                                            .show_ui(ui, |ui| {
-                                                if ui
-                                                    .selectable_label(
-                                                        connected.mic_input_device.is_none(),
-                                                        "(System Default)",
-                                                    )
-                                                    .clicked()
-                                                    && connected.mic_input_device.is_some()
-                                                {
-                                                    connected.mic_input_device = None;
-                                                    if connected.tx_handle.is_some() {
-                                                        connected.mic_input = None;
-                                                        let buffer = Arc::clone(&connected.mic_buffer);
-                                                        match MicInput::start(buffer, None) {
-                                                            Ok(new_mic) => connected.mic_input = Some(new_mic),
-                                                            Err(e) => eprintln!("mic input unavailable: {e}"),
-                                                        }
-                                                    }
-                                                    settings_changed = true;
-                                                }
-                                                for name in &devices {
-                                                    let selected =
-                                                        connected.mic_input_device.as_deref() == Some(name.as_str());
-                                                    if ui.selectable_label(selected, name).clicked()
-                                                        && (!selected || fell_back)
-                                                    {
-                                                        connected.mic_input_device = Some(name.clone());
-                                                        if connected.tx_handle.is_some() {
-                                                            connected.mic_input = None;
-                                                            let buffer = Arc::clone(&connected.mic_buffer);
-                                                            match MicInput::start(buffer, Some(name)) {
-                                                                Ok(new_mic) => connected.mic_input = Some(new_mic),
-                                                                Err(e) => eprintln!("mic input unavailable: {e}"),
-                                                            }
-                                                        }
-                                                        settings_changed = true;
-                                                    }
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(
-                                                "Where TX audio is captured from -- e.g. a virtual cable \
-                                                 (VB-Audio Virtual Cable on Windows) to feed TX audio from \
-                                                 another application instead of a real mic.",
-                                            );
-                                    });
-                                    if connected.tx_handle.is_some() {
-                                        audio_device_status(
-                                            ui,
-                                            connected.mic_input_device.as_deref(),
-                                            connected.mic_input.as_ref().map(|m| (m.device(), m.fell_back())),
-                                            false,
-                                        );
-                                    }
-                                }
-
                                 SettingsTab::Cw => {
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
@@ -13469,6 +13444,108 @@ impl eframe::App for HpsdrApp {
                                         );
                                         ui.separator();
                                     }
+
+                                    // Where this computer plays RX audio (moved from the
+                                    // old Audio tab), next to sending it to the radio.
+                                    ui.label("RX audio:");
+                                    ui.horizontal(|ui| {
+                                        ui.label("Output device:");
+                                        let devices = audio::device_lists().0;
+                                        let fell_back =
+                                            connected.audio_output.as_ref().is_some_and(|o| o.fell_back());
+                                        let current_label =
+                                            picker_label(connected.audio_output_device.as_deref(), &devices);
+                                        egui::ComboBox::from_id_salt("main_audio_output_device")
+                                            .selected_text(current_label)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        connected.audio_output_device.is_none(),
+                                                        "(System Default)",
+                                                    )
+                                                    .clicked()
+                                                    && connected.audio_output_device.is_some()
+                                                {
+                                                    connected.audio_output_device = None;
+                                                    connected.audio_output =
+                                                        AudioOutput::start(
+                                                        Arc::clone(&connected.spectrum.audio_out),
+                                                        None,
+                                                        Some(Arc::clone(&connected.cw_sidetone.tone)),
+                                                    )
+                                                    .ok();
+                                                    settings_changed = true;
+                                                }
+                                                for name in &devices {
+                                                    let selected =
+                                                        connected.audio_output_device.as_deref() == Some(name.as_str());
+                                                    // Picking the saved device again retries it after a
+                                                    // fallback (e.g. it's been plugged back in).
+                                                    if ui.selectable_label(selected, name).clicked()
+                                                        && (!selected || fell_back)
+                                                    {
+                                                        connected.audio_output_device = Some(name.clone());
+                                                        connected.audio_output = AudioOutput::start(
+                                                            Arc::clone(&connected.spectrum.audio_out),
+                                                            Some(name),
+                                                            Some(Arc::clone(&connected.cw_sidetone.tone)),
+                                                        )
+                                                        .ok();
+                                                        settings_changed = true;
+                                                    }
+                                                }
+                                                let off = audio_output_off(connected.audio_output_device.as_deref());
+                                                if ui
+                                                    .selectable_label(off, NO_AUDIO_OUTPUT)
+                                                    .on_hover_text(
+                                                        "Nothing plays on this computer: listen on the radio's \
+                                                         own speaker or headphones (Settings \u{2192} RX \u{2192} \
+                                                         Send RX audio to radio). Recording and TCI audio \
+                                                         carry on.",
+                                                    )
+                                                    .clicked()
+                                                    && !off
+                                                {
+                                                    connected.audio_output_device = Some(NO_AUDIO_OUTPUT.to_string());
+                                                    connected.audio_output = None;
+                                                    settings_changed = true;
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(
+                                                "Where local RX audio plays -- e.g. a virtual cable \
+                                                 (VB-Audio Virtual Cable on Windows) to feed a decoder \
+                                                 like WSJT-X instead of/alongside real speakers.",
+                                            );
+                                    });
+                                    if audio_output_off(connected.audio_output_device.as_deref()) {
+                                        if connected.session.send_rx_audio_to_radio.load(Ordering::Relaxed) {
+                                            ui.weak("RX audio plays only on the radio.");
+                                        } else {
+                                            ui.colored_label(
+                                                ui.visuals().warn_fg_color,
+                                                "No RX audio anywhere: turn on Settings \u{2192} RX \u{2192} \
+                                                 Send RX audio to radio to hear it on the radio.",
+                                            );
+                                        }
+                                    } else {
+                                        audio_device_status(
+                                            ui,
+                                            connected.audio_output_device.as_deref(),
+                                            connected.audio_output.as_ref().map(|o| (o.device(), o.fell_back())),
+                                            true,
+                                        );
+                                    }
+                                    if audio::sound_server_unreachable() {
+                                        ui.colored_label(
+                                            ui.visuals().warn_fg_color,
+                                            "PipeWire is running, but ALSA can't reach it, so (System Default) \
+                                             plays to the first sound card. Install pipewire-alsa \
+                                             (sudo apt install pipewire-alsa) and restart hpsdr-rs.",
+                                        );
+                                    }
+
+                                    ui.add_space(8.0);
 
                                     // Streams the main receiver's demodulated audio back to the
                                     // radio's own local audio output (a headphone/speaker jack
@@ -14628,6 +14705,76 @@ impl eframe::App for HpsdrApp {
                                     }
                                     }
 
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+
+                                    // This computer's mic (moved from the old Audio tab).
+                                    ui.label("Local mic:");
+                                    ui.horizontal(|ui| {
+                                        ui.label("Input device:");
+                                        let devices = audio::device_lists().1;
+                                        let fell_back =
+                                            connected.mic_input.as_ref().is_some_and(|m| m.fell_back());
+                                        let current_label =
+                                            picker_label(connected.mic_input_device.as_deref(), &devices);
+                                        egui::ComboBox::from_id_salt("main_mic_input_device")
+                                            .selected_text(current_label)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        connected.mic_input_device.is_none(),
+                                                        "(System Default)",
+                                                    )
+                                                    .clicked()
+                                                    && connected.mic_input_device.is_some()
+                                                {
+                                                    connected.mic_input_device = None;
+                                                    if connected.tx_handle.is_some() {
+                                                        connected.mic_input = None;
+                                                        let buffer = Arc::clone(&connected.mic_buffer);
+                                                        match MicInput::start(buffer, None) {
+                                                            Ok(new_mic) => connected.mic_input = Some(new_mic),
+                                                            Err(e) => eprintln!("mic input unavailable: {e}"),
+                                                        }
+                                                    }
+                                                    settings_changed = true;
+                                                }
+                                                for name in &devices {
+                                                    let selected =
+                                                        connected.mic_input_device.as_deref() == Some(name.as_str());
+                                                    if ui.selectable_label(selected, name).clicked()
+                                                        && (!selected || fell_back)
+                                                    {
+                                                        connected.mic_input_device = Some(name.clone());
+                                                        if connected.tx_handle.is_some() {
+                                                            connected.mic_input = None;
+                                                            let buffer = Arc::clone(&connected.mic_buffer);
+                                                            match MicInput::start(buffer, Some(name)) {
+                                                                Ok(new_mic) => connected.mic_input = Some(new_mic),
+                                                                Err(e) => eprintln!("mic input unavailable: {e}"),
+                                                            }
+                                                        }
+                                                        settings_changed = true;
+                                                    }
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(
+                                                "Where TX audio is captured from -- e.g. a virtual cable \
+                                                 (VB-Audio Virtual Cable on Windows) to feed TX audio from \
+                                                 another application instead of a real mic.",
+                                            );
+                                    });
+                                    if connected.tx_handle.is_some() {
+                                        audio_device_status(
+                                            ui,
+                                            connected.mic_input_device.as_deref(),
+                                            connected.mic_input.as_ref().map(|m| (m.device(), m.fell_back())),
+                                            false,
+                                        );
+                                    }
+
                                     // TX audio source selection -- see
                                     // radio::RadioSession::tx_audio_source's
                                     // doc comment. Auto (existing TCI-
@@ -14668,6 +14815,160 @@ impl eframe::App for HpsdrApp {
                                             "TCI-sourced audio is used whenever a TCI client is \
                                              actively sending it, falling back to the local PC mic \
                                              otherwise."
+                                        }
+                                    });
+
+                                    // Mic gain, as in the main window, beside the
+                                    // Mic level meter it's set by.
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Mic gain:");
+                                        let mut mic_gain = connected.mic_gain;
+                                        if scroll_slider_f32_percent_db_beside(
+                                            ui,
+                                            &mut connected.slider_scroll_accum,
+                                            &mut mic_gain,
+                                            MIC_GAIN_DB_RANGE.0,
+                                            MIC_GAIN_DB_RANGE.1,
+                                            1.0,
+                                        ) {
+                                            connected.mic_gain = mic_gain;
+                                            if let Some(tx) = &connected.tx_handle {
+                                                tx.set_mic_gain(mic_gain);
+                                            }
+                                            settings_changed = true;
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "The same as the main window's Mic gain: the gain applied to the TX audio \
+                                         source. Set it with the Mic level meter below.",
+                                    );
+                                    if let Some(db) =
+                                        connected.tx_handle.as_ref().map(|tx| tx.display.lock().unwrap().mic_level_db)
+                                    {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Mic level:");
+                                            let mut threshold = connected.vox_threshold_db;
+                                            if mic_level_meter(ui, db, connected.vox_enabled.then_some(&mut threshold)) {
+                                                connected.vox_threshold_db = threshold;
+                                                push_vox(connected);
+                                                settings_changed = true;
+                                            }
+                                        });
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                                    }
+
+                                    // VOX -- see tx::VoxDetector and frame_logic.
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(&mut connected.vox_enabled, "VOX")
+                                            .on_hover_text(
+                                                "Voice-operated transmit: transmits while the Mic level reaches the \
+                                                 threshold, and for the hang time after, in voice and digital modes \
+                                                 (not CW). Off at every start. Also the VOX button by MOX.",
+                                            )
+                                            .changed()
+                                        {
+                                            push_vox(connected);
+                                        }
+                                        ui.label("Threshold:");
+                                        let mut threshold = connected.vox_threshold_db;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(
+                                                    &mut threshold,
+                                                    tx::VOX_THRESHOLD_RANGE_DB.0..=tx::VOX_THRESHOLD_RANGE_DB.1,
+                                                )
+                                                .step_by(1.0)
+                                                .suffix(" dB"),
+                                            )
+                                            .on_hover_text(
+                                                "The Mic level (after Mic gain) that keys VOX, marked on the Mic \
+                                                 level meter while VOX is on. Set it above the level of the room \
+                                                 and below your speech.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.vox_threshold_db = threshold;
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                        ui.label("Hang:");
+                                        let mut hang = connected.vox_hang_ms;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut hang, tx::VOX_HANG_RANGE_MS.0..=tx::VOX_HANG_RANGE_MS.1)
+                                                    .step_by(10.0)
+                                                    .suffix(" ms"),
+                                            )
+                                            .on_hover_text(
+                                                "How long VOX keeps transmitting after the level last reached the \
+                                                 threshold, so it doesn't drop out between words.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.vox_hang_ms = hang;
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(&mut connected.antivox_enabled, "Anti-VOX")
+                                            .on_hover_text(
+                                                "Stops the receiver's own sound from the speakers -- the PC's, \
+                                                 and the radio's with Send RX audio to radio -- keying VOX: the \
+                                                 mic has to reach the threshold after taking away the speakers' \
+                                                 level times the anti-VOX gain. Not needed with headphones.",
+                                            )
+                                            .changed()
+                                        {
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                        ui.label("Gain:");
+                                        let mut gain = connected.antivox_gain_db;
+                                        if ui
+                                            .add_enabled(
+                                                connected.antivox_enabled,
+                                                egui::Slider::new(
+                                                    &mut gain,
+                                                    tx::ANTIVOX_GAIN_RANGE_DB.0..=tx::ANTIVOX_GAIN_RANGE_DB.1,
+                                                )
+                                                .step_by(1.0)
+                                                .suffix(" dB"),
+                                            )
+                                            .on_hover_text(
+                                                "How much the speakers' sound counts against the mic. Raise it if \
+                                                 the receiver still keys VOX; lower it if your own voice doesn't \
+                                                 key it while the receiver is loud.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.antivox_gain_db = gain;
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                        ui.label("Unkey guard:");
+                                        let mut guard = connected.vox_guard_ms;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut guard, tx::VOX_GUARD_RANGE_MS.0..=tx::VOX_GUARD_RANGE_MS.1)
+                                                    .step_by(50.0)
+                                                    .suffix(" ms"),
+                                            )
+                                            .on_hover_text(
+                                                "For this long after a transmission ends, the mic can't key VOX, \
+                                                 so the radio's own relay click going back to receive doesn't \
+                                                 key it again. Speech that starts within it is cut off until it \
+                                                 ends.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.vox_guard_ms = guard;
+                                            push_vox(connected);
+                                            settings_changed = true;
                                         }
                                     });
 
@@ -15060,7 +15361,7 @@ impl eframe::App for HpsdrApp {
                                     // comment. HermesLite/HermesLite2
                                     // have their own separate "HL2+
                                     // Audio Codec" addon concept
-                                    // (Settings -> Audio) and no Alex
+                                    // (Settings -> RX) and no Alex
                                     // front end at all, so this whole
                                     // selector (and everything it
                                     // gates) is hidden there, same
@@ -16230,6 +16531,11 @@ impl eframe::App for HpsdrApp {
                         rx_eq: Some(agc_params_now.eq),
                         mic_gain: Some(connected.mic_gain),
                         tx_monitor_volume: Some(connected.tx_monitor_volume),
+                        vox_threshold_db: Some(connected.vox_threshold_db),
+                        vox_hang_ms: Some(connected.vox_hang_ms),
+                        antivox_enabled: Some(connected.antivox_enabled),
+                        antivox_gain_db: Some(connected.antivox_gain_db),
+                        vox_guard_ms: Some(connected.vox_guard_ms),
                         tx_eq: Some(connected.tx_eq),
                         tx_compressor_enabled: Some(connected.tx_compressor_enabled),
                         tx_compressor_gain_db: Some(connected.tx_compressor_gain_db),
@@ -18718,6 +19024,97 @@ fn scroll_slider_f32_percent(
     scroll_slider_gain(ui, scroll_accum, gain, min_db, max_db, step_db, true)
 }
 
+/// The Mic level meter's scale, dBFS: its left and right ends, and where
+/// it turns yellow and red.
+const MIC_METER_MIN_DB: f32 = -60.0;
+const MIC_METER_YELLOW_DB: f32 = -12.0;
+const MIC_METER_RED_DB: f32 = -3.0;
+
+/// A Mic level meter (see tx::TxDisplay::mic_level_db): a bar from -60 to
+/// 0 dBFS, green, then yellow from -12 and red from -3, with the level
+/// written beside it. REAL REQUEST (2026-12-18): a mic level to watch
+/// while receiving, for setting Mic gain and, next, VOX.
+///
+/// With `vox_threshold` (VOX on), the threshold is marked on the bar, and
+/// clicking or dragging on the bar moves it; returns true when it moved.
+fn mic_level_meter(ui: &mut egui::Ui, db: f32, vox_threshold: Option<&mut f32>) -> bool {
+    let height = ui.text_style_height(&egui::TextStyle::Body) * 0.8;
+    let sense = if vox_threshold.is_some() { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(150.0, height), sense);
+    let x_of = |d: f32| {
+        let t = ((d - MIC_METER_MIN_DB) / -MIC_METER_MIN_DB).clamp(0.0, 1.0);
+        rect.left() + t * rect.width()
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    let level_x = x_of(db);
+    for (from, to, colour) in [
+        (MIC_METER_MIN_DB, MIC_METER_YELLOW_DB, egui::Color32::from_rgb(60, 180, 75)),
+        (MIC_METER_YELLOW_DB, MIC_METER_RED_DB, egui::Color32::from_rgb(230, 200, 40)),
+        (MIC_METER_RED_DB, 0.0, egui::Color32::from_rgb(220, 50, 40)),
+    ] {
+        let (left, right) = (x_of(from), x_of(to).min(level_x));
+        if right > left {
+            painter.rect_filled(
+                egui::Rect::from_x_y_ranges(left..=right, rect.y_range()),
+                0.0,
+                colour,
+            );
+        }
+    }
+    // A faint mark at each colour change, so the zones show when quiet.
+    for d in [MIC_METER_YELLOW_DB, MIC_METER_RED_DB] {
+        let x = x_of(d);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+        );
+    }
+    painter.rect_stroke(rect, 2.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+    let mut moved = false;
+    let hover = if let Some(threshold) = vox_threshold {
+        if let Some(pos) = response.interact_pointer_pos().filter(|_| response.clicked() || response.dragged()) {
+            let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            let new = (MIC_METER_MIN_DB + t * -MIC_METER_MIN_DB)
+                .round()
+                .clamp(tx::VOX_THRESHOLD_RANGE_DB.0, tx::VOX_THRESHOLD_RANGE_DB.1);
+            if new != *threshold {
+                *threshold = new;
+                moved = true;
+            }
+        }
+        // The VOX threshold: a bright line across the bar, with a notch
+        // above and below it.
+        let x = x_of(*threshold);
+        let colour = ui.visuals().strong_text_color();
+        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0, colour));
+        for (y, dir) in [(rect.top(), 1.0), (rect.bottom(), -1.0)] {
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x - 3.0, y), egui::pos2(x + 3.0, y), egui::pos2(x, y + 3.0 * dir)],
+                colour,
+                egui::Stroke::NONE,
+            ));
+        }
+        ui.weak(format!("{} dB, VOX {:+.0} dB", level_text(db), threshold));
+        "The peak level of the transmit audio (the TX audio source in Settings -> TX), \
+         after Mic gain, in dB below full scale, shown while receiving too. The line is \
+         the VOX threshold: VOX transmits while the level reaches it. Click or drag on \
+         the bar to move it."
+    } else {
+        ui.weak(format!("{} dB", level_text(db)));
+        "The peak level of the transmit audio (the TX audio source in Settings -> TX), \
+         after Mic gain, in dB below full scale. Shown while receiving too, so you can \
+         set Mic gain before transmitting."
+    };
+    response.on_hover_text(hover);
+    moved
+}
+
+/// A Mic level for display: "-12", or "--" with nothing coming in.
+fn level_text(db: f32) -> String {
+    if db > tx::MIC_LEVEL_FLOOR_DB { format!("{db:+.0}") } else { "--".to_string() }
+}
+
 /// scroll_slider_f32_percent with the dB written beside the slider
 /// instead of in a hover popup. REAL REPORT (2026-12-15): Mic Gain's dB
 /// popup covered the Mic level readout, the one thing you watch while
@@ -20686,14 +21083,9 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
         // -- fall back to AGC if this is ever somehow selected.
         SettingsTab::Network => rx.settings_tab = SettingsTab::Agc,
 
-        // No standalone Audio tab for extra receivers -- this receiver's
-        // own Output device picker lives inline at the bottom of its RX
-        // tab below (and it has no mic/TX concept at all) -- redirect
-        // same as Network.
-        SettingsTab::Audio => rx.settings_tab = SettingsTab::Agc,
         // CW Pitch is a single global setting (spectrum::cw_pitch_hz),
         // not per-receiver -- no separate CW tab for extra receivers,
-        // redirect same as Audio/Network above.
+        // redirect same as Network above.
         SettingsTab::Cw => rx.settings_tab = SettingsTab::Agc,
 
         // TX (and PA Calibration/PureSignal, split out of it) are all

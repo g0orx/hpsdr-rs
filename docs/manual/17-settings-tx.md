@@ -201,6 +201,14 @@ transmitting (a program fault): after 2 seconds the radio unkeys, rather
 than staying on the air sending silence. The terminal says
 `tx: watchdog: ...` if it happens.
 
+## Local mic: Input device
+
+Under Enable Transmit, after a divider: which of this computer's sound
+inputs is the local mic -- **(System Default)**, a USB microphone, or a
+virtual cable feeding TX audio from another program. See [Audio
+devices](05-settings-audio.md#tx-audio-input-device) for the details.
+(It was in an Audio tab of its own before vX.Y.Z.)
+
 ## TX audio source
 
 Chooses where TX audio comes from:
@@ -212,6 +220,55 @@ Chooses where TX audio comes from:
 - **Local Mic (ignore TCI audio)** -- always use this computer's local
   microphone, ignoring both the radio's mic input and TCI audio. Useful as
   a workaround if a particular TCI client's audio streaming has problems.
+
+**Mic gain**, below the TX audio source, is the same slider as the main
+window's: the gain applied to the TX audio, -60 to +40 dB.
+
+**Mic level**, below it, is the same meter as the main window's **Mic**
+(see [the main window](02-main-window.md)): the peak level of the
+chosen source after Mic gain, while receiving as well as transmitting.
+Use it to check that the radio's mic, or the local one, is reaching
+hpsdr-rs, and what Radio Mic Boost changes.
+
+**VOX** (voice-operated transmit) transmits while the Mic level reaches
+the **Threshold**, and keeps transmitting for the **Hang** time after it
+last did, so it doesn't drop out between words. It works in the voice and
+digital modes (LSB, USB, DSB, AM, SAM, FM, DIGL, DIGU), not CW, which has
+its own break-in. It's the same as the **VOX** button beside MOX in the
+main window.
+
+- **Threshold**: -60 to 0 dB, on the Mic level meter's scale (after Mic
+  gain), -20 dB to start with, as Thetis. While VOX is on it's marked
+  on the meter by a line, and clicking or dragging on the meter moves
+  it. Set it above the level the room's noise reaches and below your
+  speech.
+- **Hang**: 50 to 2000 ms, 500 ms to start with, as Thetis.
+- **Anti-VOX** stops the receiver's own sound from the speakers keying
+  VOX, as Thetis's. With it on, the mic has to reach the threshold after
+  taking away the speakers' level times the anti-VOX **Gain** (-20 to
+  +40 dB, +10 dB to start with, as Thetis). Raise the gain if the
+  receiver still keys VOX; lower it if your own voice doesn't key it
+  while the receiver is loud. It counts what goes to the PC speakers
+  (every receiver's) and, with **Send RX audio to radio** on, what goes
+  to the radio's own speaker or headphones, so it isn't needed with
+  headphones. Off to start with; it and its gain are saved with the
+  radio.
+- **Unkey guard**: 0 to 1500 ms, 600 ms to start with. For this long
+  after a transmission ends, the mic can't key VOX. A radio's mic can
+  pick up the radio's own relay click as it goes back to receive, loud
+  enough to key VOX again, so that it keys and unkeys over and over
+  after you stop talking. Speech that starts within the guard isn't
+  sent until it ends. Saved with the radio.
+
+VOX is off each time hpsdr-rs starts, so nothing transmits until you
+turn it on; the threshold and hang are saved with the radio. It keeps the
+last 60 ms of mic audio while receiving, so the start of the word that
+sets VOX off is transmitted rather than lost; the transmitted audio is
+that much later throughout. VOX only ends a transmission it started: it
+doesn't end one from the MOX button, the spacebar, Tune, a footswitch or
+a CAT/TCI client. With a **TX Tail Delay**, speaking again during the
+tail after VOX lets go carries on the same transmission, rather than the
+radio unkeying at the end of the tail and keying again.
 
 **Radio Mic Boost (20 dB)** adds 20 dB of gain, in the radio, to its own
 mic input, for a mic with a low output. It's off to start with, saved per

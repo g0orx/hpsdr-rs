@@ -62,11 +62,18 @@ Both are written to the HL2 as soon as they change, and saved per radio.
 With both off, as they start, nothing is sent and the HL2 runs as it
 powers up.
 
+## Output device
+
+Where this computer plays RX audio: **(System Default)**, any sound
+device (a virtual cable to feed a decoder, for example), or **None (radio
+only)**. See [Audio devices](05-settings-audio.md#rx-audio-output-device)
+for the details. (It was in an Audio tab of its own before vX.Y.Z.)
+
 ## Send RX audio to radio
 
 A checkbox that routes the demodulated audio back out through the radio's
 own local audio jack, in addition to your computer's speakers -- or
-instead of them, with Settings → Audio → Output device [**None (radio
+instead of them, with the Output device above set to [**None (radio
 only)**](05-settings-audio.md#rx-audio-output-device).
 
 The radio gets what the speakers get, in stereo: Audio gain,

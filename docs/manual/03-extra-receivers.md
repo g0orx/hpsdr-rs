@@ -112,7 +112,7 @@ Calibration, PureSignal, and Diversity are session-wide, not per-receiver:
   [S-Meter Cal](15-settings-rx.md#s-meter-cal) and NB threshold controls
   as the main window's RX tab, and its own independent **Output device**
   picker (same device list and fallback behavior as the main window's
-  [Audio tab](05-settings-audio.md)) -- so this receiver can play to a
+  [Output device](05-settings-audio.md) in Settings → RX) -- so this receiver can play to a
   different device than the main receiver. **Send audio to radio** mixes
   this receiver into what the radio plays on its own speaker or
   headphones, with the main receiver's, at this receiver's Audio gain and

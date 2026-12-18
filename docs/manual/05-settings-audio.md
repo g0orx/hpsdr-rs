@@ -1,16 +1,18 @@
 [← About](04-about.md) | [Index](README.md) | [CW →](06-settings-cw.md)
 
-# Settings: Audio
+# Audio devices
 
-Open **Settings...** from the main window, then the **Audio** tab.
-
-![Audio settings tab](images/04-audio-tab.png)
-
-Picks which real or virtual sound device local RX playback and TX capture
-use -- independent of your OS's own default device. This is the same
+Which real or virtual sound device local RX playback and TX capture use
+-- independent of your OS's own default device. The **Output device** is
+in Settings → [RX](15-settings-rx.md#output-device), next to Send RX
+audio to radio, and the local mic's **Input device** is in Settings →
+[TX](17-settings-tx.md#local-mic-input-device), under Enable Transmit.
+(Before vX.Y.Z both were in an Audio tab of their own.) This is the same
 `cpal`-based device list on every platform (Linux, Windows, macOS).
 
 ## RX audio: Output device
+
+In Settings → RX.
 
 Where local RX audio actually plays. **(System Default)** uses whatever
 your OS considers the default output device; otherwise pick any listed
@@ -29,6 +31,8 @@ as the receiver then isn't heard anywhere. The main window's **Mute**
 silences the radio too.
 
 ## TX audio: Input device
+
+In Settings → TX, under **Local mic**.
 
 Where TX audio is captured from. **(System Default)** uses your OS's
 default microphone; otherwise pick any listed input device -- for example
@@ -95,8 +99,8 @@ any output there. If neither will open, it uses ALSA's own default.
 Without either device, ALSA's default is simply the first sound card --
 on a Raspberry Pi, the **bcm2835 Headphones** jack -- so a USB headset
 or HDMI monitor stays silent, hpsdr-rs doesn't appear in pavucontrol,
-and the default microphone is reported as unavailable. Settings → Audio
-then shows a warning. Install the plugin and restart hpsdr-rs:
+and the default microphone is reported as unavailable. Settings → RX
+then shows a warning under the Output device. Install the plugin and restart hpsdr-rs:
 
 ```
 sudo apt install pipewire-alsa

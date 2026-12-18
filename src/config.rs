@@ -20,7 +20,7 @@ pub struct Config {
     pub mode: Option<Mode>,
     pub width_hz: Option<f64>,
     pub gain: Option<f32>,
-    /// Output device for local RX audio playback (Settings -> Audio's
+    /// Output device for local RX audio playback (Settings -> RX's
     /// "Output device" picker), by name -- e.g. "CABLE Input (VB-Audio
     /// Virtual Cable)" to feed a decoder instead of/alongside real
     /// speakers. `None`/missing (configs saved before this existed)
@@ -31,7 +31,7 @@ pub struct Config {
     /// comment.
     #[serde(default)]
     pub audio_output_device: Option<String>,
-    /// Input device for TX mic audio (Settings -> Audio's "Input device"
+    /// Input device for TX mic audio (Settings -> TX's "Input device"
     /// picker), by name -- e.g. "CABLE Output (VB-Audio Virtual Cable)"
     /// to feed TX audio from a virtual cable instead of/alongside a real
     /// mic. Same `None`/unrecognized-name fallback-to-default contract
@@ -236,6 +236,23 @@ pub struct Config {
     /// Settings -> TX's Monitor TX Audio level, linear 0.0-1.0 -- see
     /// tx::TxParams::monitor_volume.
     pub tx_monitor_volume: Option<f32>,
+    /// VOX threshold, dBFS after Mic gain (see tx::VoxDetector). VOX
+    /// itself is off at every start, so isn't saved.
+    #[serde(default)]
+    pub vox_threshold_db: Option<f32>,
+    /// VOX hang time, ms.
+    #[serde(default)]
+    pub vox_hang_ms: Option<u32>,
+    /// Anti-VOX on (see tx::VoxDetector). Missing means off.
+    #[serde(default)]
+    pub antivox_enabled: Option<bool>,
+    /// Anti-VOX gain, dB.
+    #[serde(default)]
+    pub antivox_gain_db: Option<f32>,
+    /// VOX's unkey guard, ms (see tx::VoxDetector). Missing means
+    /// tx::VOX_GUARD_DEFAULT_MS.
+    #[serde(default)]
+    pub vox_guard_ms: Option<u32>,
     /// TX graphic EQ -- see spectrum::EqualizerParams's doc comment.
     pub tx_eq: Option<EqualizerParams>,
     /// Speech Processor (WDSP compressor) on/off -- see

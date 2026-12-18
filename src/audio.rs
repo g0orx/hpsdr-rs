@@ -45,7 +45,7 @@ const INPUT_CHANNELS: u16 = 1;
 /// Names of every currently available output-capable device (e.g. real
 /// speakers/headphones, and on Windows, virtual devices like "CABLE
 /// Input (VB-Audio Virtual Cable)" if installed) -- for the RX output
-/// device picker in Settings -> Audio (main and extra receivers each
+/// device picker in Settings -> RX (main and extra receivers each
 /// have their own). Skips any device whose name can't be queried (a
 /// disconnected/erroring device) rather than failing the whole list
 /// over one bad entry.
@@ -121,7 +121,7 @@ fn device_named(host: &cpal::Host, name: &str, output: bool) -> Option<cpal::Dev
 
 /// Same as list_output_devices, for input-capable devices (e.g. a real
 /// mic, or on Windows, "CABLE Output (VB-Audio Virtual Cable)" if
-/// installed) -- for the TX audio source picker in Settings -> Audio.
+/// installed) -- for the TX audio source picker in Settings -> TX.
 pub fn list_input_devices() -> Vec<String> {
     match devices(&cpal::default_host(), false) {
         Ok(devices) => devices.iter().filter_map(|d| d.description().ok().map(|desc| desc.name().to_string())).collect(),
@@ -134,7 +134,7 @@ pub fn list_input_devices() -> Vec<String> {
 
 /// The output and input device names for the Settings pickers, listed on
 /// a background thread and kept for a few seconds -- REAL REPORT
-/// (2026-11-16): Settings -> Audio called list_output_devices and
+/// (2026-11-16): the old Settings -> Audio called list_output_devices and
 /// list_input_devices on every frame, and on a Raspberry Pi listing
 /// opens every ALSA device, slow enough that the whole app (Settings is
 /// drawn inside the main window's frame) froze. Never blocks: the first
@@ -208,7 +208,7 @@ fn sound_server_device(host: &cpal::Host, output: bool) -> Option<cpal::Device> 
 
 /// Linux: a sound server (PipeWire or PulseAudio) is running but ALSA has
 /// no device that reaches it, so "(System Default)" plays straight to the
-/// first sound card. Settings -> Audio says to install pipewire-alsa.
+/// first sound card. Settings -> RX says to install pipewire-alsa.
 /// Checked once: installing the plugin needs a restart anyway.
 pub fn sound_server_unreachable() -> bool {
     static ONCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -412,7 +412,7 @@ impl AudioOutput {
     }
 
     /// The chosen device wasn't found, so the system default plays
-    /// instead. Settings -> Audio says so (issue #18).
+    /// instead. Settings -> RX says so (issue #18).
     pub fn fell_back(&self) -> bool {
         self.fell_back
     }
@@ -423,6 +423,30 @@ impl AudioOutput {
     pub fn gaps(&self) -> u64 {
         self.gaps.load(Ordering::Relaxed)
     }
+}
+
+/// Anti-VOX (tx::VoxDetector): the loudest sample of receiver audio
+/// played since the TX thread last took it, as f32 bits (a positive
+/// f32's bits order as the f32 does, so fetch_max works). Every PC
+/// output stream -- the main receiver's and the extra receivers' --
+/// adds to it, at the moment the audio is played rather than when it
+/// was queued, without the CW sidetone; so does the audio sent to the
+/// radio's own speaker or headphones (Send RX audio to radio), as each
+/// packet goes out -- otherwise the radio's speaker could key VOX
+/// unopposed.
+pub static SPEAKER_PEAK: AtomicU32 = AtomicU32::new(0);
+
+/// Adds `samples`' peak to SPEAKER_PEAK.
+pub fn note_speaker_peak<'a>(samples: impl IntoIterator<Item = &'a f32>) {
+    let peak = samples.into_iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    if peak > 0.0 {
+        SPEAKER_PEAK.fetch_max(peak.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Takes SPEAKER_PEAK, leaving 0.
+pub fn take_speaker_peak() -> f32 {
+    f32::from_bits(SPEAKER_PEAK.swap(0, Ordering::Relaxed))
 }
 
 /// Opens and starts an AudioOutput's stream on `device`. `failed`, if
@@ -508,6 +532,7 @@ fn build_output_stream(
                     }
                 }
                 drop(buf);
+                note_speaker_peak(data.iter());
                 if let Some(tone) = tone.as_mut() {
                     tone.mix(data, OUTPUT_CHANNELS as usize);
                 }

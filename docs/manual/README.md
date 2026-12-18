@@ -11,7 +11,7 @@ from source and project status, see the [top-level README](../../README.md).
 2. [Main Window](02-main-window.md) -- tuning, VFO A/B and Split, bands/modes, PTT, spectrum/waterfall, S-meter
 3. [Extra Receivers](03-extra-receivers.md) -- adding independent receiver windows
 4. [Settings: About](04-about.md) -- connected radio details and author info
-5. [Settings: Audio](05-settings-audio.md) -- RX output device, TX input device
+5. [Audio devices](05-settings-audio.md) -- the RX output device (Settings → RX) and the local mic's input device (Settings → TX)
 6. [Settings: CW](06-settings-cw.md) -- CW Pitch, the radio's internal keyer, and saved CW text messages
 7. [Settings: Diversity](07-diversity.md) -- 2-ADC diversity reception
 8. [Settings: Equalizer](08-equalizer.md) -- RX/TX graphic EQ
