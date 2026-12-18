@@ -2056,12 +2056,16 @@ fn push_tx_settings(tx: &TxHandle, connected: &ConnectedState) {
     tx.set_filter(connected.tx_filter.edges());
     tx.set_tune_on_dial(connected.tune_on_dial);
     tx.set_vox(connected.vox_enabled, connected.vox_threshold_db, connected.vox_hang_ms);
+    tx.set_antivox(connected.antivox_enabled, connected.antivox_gain_db);
+    tx.set_vox_guard(connected.vox_guard_ms);
 }
 
 /// VOX's settings to the transmitter, after any change to them.
 fn push_vox(connected: &ConnectedState) {
     if let Some(tx) = &connected.tx_handle {
         tx.set_vox(connected.vox_enabled, connected.vox_threshold_db, connected.vox_hang_ms);
+        tx.set_antivox(connected.antivox_enabled, connected.antivox_gain_db);
+        tx.set_vox_guard(connected.vox_guard_ms);
     }
 }
 
@@ -4359,6 +4363,13 @@ struct ConnectedState {
     vox_enabled: bool,
     vox_threshold_db: f32,
     vox_hang_ms: u32,
+    /// Anti-VOX (Settings -> TX): see tx::VoxDetector. Saved with the
+    /// radio.
+    antivox_enabled: bool,
+    antivox_gain_db: f32,
+    /// VOX's unkey guard, ms (Settings -> TX): see tx::VoxDetector.
+    /// Saved with the radio.
+    vox_guard_ms: u32,
     /// Cached UI copy of session.tci_tx_gain -- see that field's doc
     /// comment (radio.rs) for what it does. Written through to the
     /// live Arc<Mutex<f32>> on change, same "cache here, write-through"
@@ -4560,6 +4571,13 @@ struct ConnectedState {
     /// MOX was keyed by VOX -- VOX dropping unkeys only then, as
     /// radio_ptt_mox.
     vox_mox: bool,
+    /// VOX has just unkeyed and its TX tail delay is running: the
+    /// session's mox_generation as its set_mox(false) left it. Speech
+    /// in the tail takes the transmission back (set_mox(true) cancels
+    /// the tail) rather than letting it drop and keying again -- but
+    /// only while the generation is unchanged, so not once anything
+    /// else has keyed or unkeyed meanwhile.
+    vox_tail: Option<u32>,
     /// When the CURRENT continuous streak of the key/paddle contacts
     /// (session.cw_paddle_contacts) being closed began -- None whenever
     /// they're open. Used
@@ -5997,6 +6015,14 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 .vox_hang_ms
                 .unwrap_or(tx::VOX_HANG_DEFAULT_MS)
                 .clamp(tx::VOX_HANG_RANGE_MS.0, tx::VOX_HANG_RANGE_MS.1);
+            let antivox_gain_db = cfg
+                .antivox_gain_db
+                .unwrap_or(tx::ANTIVOX_GAIN_DEFAULT_DB)
+                .clamp(tx::ANTIVOX_GAIN_RANGE_DB.0, tx::ANTIVOX_GAIN_RANGE_DB.1);
+            let vox_guard_ms = cfg
+                .vox_guard_ms
+                .unwrap_or(tx::VOX_GUARD_DEFAULT_MS)
+                .clamp(tx::VOX_GUARD_RANGE_MS.0, tx::VOX_GUARD_RANGE_MS.1);
             let tx_defaults = tx::TxParams::default();
             let tx_eq = cfg.tx_eq.unwrap_or(tx_defaults.eq);
             let tx_compressor_enabled = cfg.tx_compressor_enabled.unwrap_or(tx_defaults.compressor_enabled);
@@ -6386,6 +6412,9 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 vox_enabled: false,
                 vox_threshold_db,
                 vox_hang_ms,
+                antivox_enabled: cfg.antivox_enabled.unwrap_or(false),
+                antivox_gain_db,
+                vox_guard_ms,
                 tci_tx_gain,
                 ps_enabled,
                 ps_oneshot: false,
@@ -6481,6 +6510,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 radio_ptt_mox: false,
                 radio_ptt_was: false,
                 vox_mox: false,
+                vox_tail: None,
                 cw_ptt_continuous_since: None,
                 cw_stuck_key_lockout: false,
                 cw_text_messages: cfg.cw_text_messages.clone().map(|m| m.unwrap_or_default()),
@@ -6752,8 +6782,19 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
     let vox_keyed = connected.vox_enabled
         && vox_mode(connected.spectrum.mode())
         && connected.tx_handle.as_ref().is_some_and(|tx| tx.display.lock().unwrap().vox_keyed);
+    // VOX's own tail is over, or something else took MOX meanwhile.
+    if connected.vox_tail.is_some_and(|generation| {
+        !connected.session.mox_active() || connected.session.mox_generation() != generation
+    }) {
+        connected.vox_tail = None;
+    }
     if vox_keyed {
-        if !connected.vox_mox
+        if connected.vox_tail.is_some() && connected.tx_enabled {
+            // Speech again within VOX's own TX tail: carry on.
+            connected.session.set_mox(true);
+            connected.vox_mox = true;
+            connected.vox_tail = None;
+        } else if !connected.vox_mox
             && !connected.session.mox_active()
             && connected.tx_enabled
             && tx_frequency_allowed(
@@ -6767,6 +6808,9 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
     } else if connected.vox_mox {
         connected.session.set_mox(false);
         connected.vox_mox = false;
+        if connected.session.mox_active() {
+            connected.vox_tail = Some(connected.session.mox_generation());
+        }
     }
     if connected.vox_mox && !connected.session.mox_active() {
         connected.vox_mox = false;
@@ -14869,6 +14913,64 @@ impl eframe::App for HpsdrApp {
                                             settings_changed = true;
                                         }
                                     });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(&mut connected.antivox_enabled, "Anti-VOX")
+                                            .on_hover_text(
+                                                "Stops the receiver's own sound from the speakers -- the PC's, \
+                                                 and the radio's with Send RX audio to radio -- keying VOX: the \
+                                                 mic has to reach the threshold after taking away the speakers' \
+                                                 level times the anti-VOX gain. Not needed with headphones.",
+                                            )
+                                            .changed()
+                                        {
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                        ui.label("Gain:");
+                                        let mut gain = connected.antivox_gain_db;
+                                        if ui
+                                            .add_enabled(
+                                                connected.antivox_enabled,
+                                                egui::Slider::new(
+                                                    &mut gain,
+                                                    tx::ANTIVOX_GAIN_RANGE_DB.0..=tx::ANTIVOX_GAIN_RANGE_DB.1,
+                                                )
+                                                .step_by(1.0)
+                                                .suffix(" dB"),
+                                            )
+                                            .on_hover_text(
+                                                "How much the speakers' sound counts against the mic. Raise it if \
+                                                 the receiver still keys VOX; lower it if your own voice doesn't \
+                                                 key it while the receiver is loud.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.antivox_gain_db = gain;
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                        ui.label("Unkey guard:");
+                                        let mut guard = connected.vox_guard_ms;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut guard, tx::VOX_GUARD_RANGE_MS.0..=tx::VOX_GUARD_RANGE_MS.1)
+                                                    .step_by(50.0)
+                                                    .suffix(" ms"),
+                                            )
+                                            .on_hover_text(
+                                                "For this long after a transmission ends, the mic can't key VOX, \
+                                                 so the radio's own relay click going back to receive doesn't \
+                                                 key it again. Speech that starts within it is cut off until it \
+                                                 ends.",
+                                            )
+                                            .changed()
+                                        {
+                                            connected.vox_guard_ms = guard;
+                                            push_vox(connected);
+                                            settings_changed = true;
+                                        }
+                                    });
 
                                     if radio::has_mic_boost(connected.device.board) {
                                         let mut mic_boost = radio::MIC_BOOST.load(Ordering::Relaxed);
@@ -16431,6 +16533,9 @@ impl eframe::App for HpsdrApp {
                         tx_monitor_volume: Some(connected.tx_monitor_volume),
                         vox_threshold_db: Some(connected.vox_threshold_db),
                         vox_hang_ms: Some(connected.vox_hang_ms),
+                        antivox_enabled: Some(connected.antivox_enabled),
+                        antivox_gain_db: Some(connected.antivox_gain_db),
+                        vox_guard_ms: Some(connected.vox_guard_ms),
                         tx_eq: Some(connected.tx_eq),
                         tx_compressor_enabled: Some(connected.tx_compressor_enabled),
                         tx_compressor_gain_db: Some(connected.tx_compressor_gain_db),

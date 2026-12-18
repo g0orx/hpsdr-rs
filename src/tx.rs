@@ -250,6 +250,20 @@ pub const VOX_THRESHOLD_RANGE_DB: (f32, f32) = (-60.0, 0.0);
 /// (its DEXP hold); its range is 1-2000.
 pub const VOX_HANG_DEFAULT_MS: u32 = 500;
 pub const VOX_HANG_RANGE_MS: (u32, u32) = (50, 2000);
+/// Anti-VOX gain's default and range, dB: VOX needs the mic to beat the
+/// PC speakers' level times this (see VoxDetector). +10 dB and -60..+60
+/// are Thetis's; this range leaves out the far ends.
+pub const ANTIVOX_GAIN_DEFAULT_DB: f32 = 10.0;
+pub const ANTIVOX_GAIN_RANGE_DB: (f32, f32) = (-20.0, 40.0);
+/// How fast anti-VOX's speaker level falls, dB a second. Its peak has to
+/// outlast the time from the speaker to the mic and through the mic's
+/// own buffering, tens of ms, or the receiver's own sound, arriving at
+/// the mic after it was measured, would key VOX.
+const ANTIVOX_FALL_DB_PER_S: f32 = 40.0;
+/// VOX's unkey guard's default and range, ms: for this long after a
+/// transmission ends, the mic can't key VOX (see VoxDetector).
+pub const VOX_GUARD_DEFAULT_MS: u32 = 600;
+pub const VOX_GUARD_RANGE_MS: (u32, u32) = (0, 1500);
 /// Audio kept while receiving with VOX on, ms, so the start of the first
 /// word -- the sound that set VOX off -- is sent rather than lost. As
 /// Thetis's VOX lookahead (default 60 ms). Transmit audio is that much
@@ -260,27 +274,76 @@ const VOX_LOOKAHEAD_MS: usize = 60;
 /// threshold, and for the hang time after it last was. REAL REQUEST
 /// (2026-12-18). Measured on each block of the transmit audio source,
 /// while receiving (the TX thread's idle branch) and transmitting.
+///
+/// Anti-VOX (REAL REQUEST, 2026-12-18), as Thetis's DEXP: while VOX isn't
+/// keyed, the mic level has to reach the threshold after taking away the
+/// PC speakers' level times the anti-VOX gain (linear amplitudes), so the
+/// receiver's own sound reaching the mic doesn't key it. Once keyed, the
+/// hang time runs on the mic level alone (the receiver is muted then).
+///
+/// Unkey guard (REAL BUG, ANAN-8000DLE, 2026-12-18, found with a VOX trace):
+/// the radio's mic picked up its own T/R relay click when it went back
+/// to receive, -27 to -34 dBFS arriving about 210 ms after the RF
+/// stopped, with nothing playing to any speaker -- so anti-VOX couldn't
+/// help, and VOX re-keyed itself after every over. For vox_guard_ms
+/// after a transmission ends, the mic can't key VOX.
 struct VoxDetector {
     last_above: Option<Instant>,
+    /// Whether the last call was while transmitting, and when the
+    /// latest transmission ended.
+    transmitting: bool,
+    rx_since: Option<Instant>,
+    /// The PC speakers' peak, linear, falling at ANTIVOX_FALL_DB_PER_S.
+    speaker_level: f32,
+    speaker_last: Instant,
 }
 
 impl VoxDetector {
     fn new_idle() -> Self {
-        VoxDetector { last_above: None }
+        VoxDetector {
+            last_above: None,
+            transmitting: false,
+            rx_since: None,
+            speaker_level: 0.0,
+            speaker_last: Instant::now(),
+        }
     }
 
-    /// `db` is this block's peak after Mic Gain, dBFS. Returns whether
-    /// VOX is keyed.
-    fn update(&mut self, p: &TxParams, db: f32) -> bool {
+    /// `db` is this block's peak after Mic Gain, dBFS; `speaker_peak`
+    /// the PC speakers' peak since the last call (audio::take_speaker_peak),
+    /// linear; `transmitting` whether the radio is keyed (MOX, its tail
+    /// included). Returns whether VOX is keyed.
+    fn update(&mut self, p: &TxParams, db: f32, speaker_peak: f32, transmitting: bool) -> bool {
+        let now = Instant::now();
+        if self.transmitting && !transmitting {
+            self.rx_since = Some(now);
+        }
+        self.transmitting = transmitting;
+        let fall_db = ANTIVOX_FALL_DB_PER_S * now.duration_since(self.speaker_last).as_secs_f32();
+        self.speaker_last = now;
+        self.speaker_level = speaker_peak.max(self.speaker_level * 10f32.powf(-fall_db / 20.0));
         if !p.vox_enabled {
             self.last_above = None;
             return false;
         }
-        if db >= p.vox_threshold_db {
-            self.last_above = Some(Instant::now());
+        let hang = Duration::from_millis(p.vox_hang_ms as u64);
+        let keyed = self.last_above.is_some_and(|t| t.elapsed() < hang);
+        let mut above = db >= p.vox_threshold_db;
+        if above && !keyed && p.antivox_enabled {
+            let mic = 10f32.powf(db / 20.0);
+            let gain = 10f32.powf(p.antivox_gain_db / 20.0);
+            above = mic - gain * self.speaker_level >= 10f32.powf(p.vox_threshold_db / 20.0);
         }
-        self.last_above
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(p.vox_hang_ms as u64))
+        if above
+            && !keyed
+            && self.rx_since.is_some_and(|t| now.duration_since(t) < Duration::from_millis(p.vox_guard_ms as u64))
+        {
+            above = false;
+        }
+        if above {
+            self.last_above = Some(now);
+        }
+        self.last_above.is_some_and(|t| t.elapsed() < hang)
     }
 }
 
@@ -519,6 +582,11 @@ pub struct TxParams {
     /// How long VOX stays keyed after the level last reached the
     /// threshold, ms.
     pub vox_hang_ms: u32,
+    /// Anti-VOX on, and its gain, dB -- see VoxDetector.
+    pub antivox_enabled: bool,
+    pub antivox_gain_db: f32,
+    /// VOX's unkey guard, ms -- see VoxDetector.
+    pub vox_guard_ms: u32,
     pub mode: Mode,
     /// The RX filter's low cut (DemodParams::low_cut_hz), for TX Filter's
     /// "Use RX filter".
@@ -592,6 +660,9 @@ impl Default for TxParams {
             vox_enabled: false,
             vox_threshold_db: VOX_THRESHOLD_DEFAULT_DB,
             vox_hang_ms: VOX_HANG_DEFAULT_MS,
+            antivox_enabled: false,
+            antivox_gain_db: ANTIVOX_GAIN_DEFAULT_DB,
+            vox_guard_ms: VOX_GUARD_DEFAULT_MS,
             mode: Mode::Usb,
             low_cut_hz: None,
             // CHANGED (2026-09-08): was 0.5 (-6dB), a deliberately
@@ -2449,7 +2520,7 @@ fn run(
                 };
                 let p = *params.lock().unwrap();
                 let db = mic_level.update(peak, p.mic_gain);
-                let keyed = vox.update(&p, peak_db(peak, p.mic_gain));
+                let keyed = vox.update(&p, peak_db(peak, p.mic_gain), crate::audio::take_speaker_peak(), false);
                 let mut d = display.lock().unwrap();
                 d.mic_level_db = db;
                 d.vox_keyed = keyed;
@@ -2602,7 +2673,7 @@ fn run(
             {
                 let mut d = display.lock().unwrap();
                 d.mic_level_db = mic_level.update(0.0, 1.0);
-                d.vox_keyed = vox.update(&params.lock().unwrap(), MIC_LEVEL_FLOOR_DB);
+                d.vox_keyed = vox.update(&params.lock().unwrap(), MIC_LEVEL_FLOOR_DB, crate::audio::take_speaker_peak(), true);
             }
 
             crate::radio::pace_tx(&mut next_chunk, chunk_interval);
@@ -2723,7 +2794,10 @@ fn run(
         let (mic_level_db, vox_keyed) = {
             let p = *params.lock().unwrap();
             let peak = peak_of(chunk.iter());
-            (mic_level.update(peak, p.mic_gain), vox.update(&p, peak_db(peak, p.mic_gain)))
+            (
+                mic_level.update(peak, p.mic_gain),
+                vox.update(&p, peak_db(peak, p.mic_gain), crate::audio::take_speaker_peak(), true),
+            )
         };
         // TX audio monitor tap -- the exact content about to be fed to
         // WDSP's fexchange0 (post source-selection, pre-processing), so
@@ -3185,6 +3259,18 @@ impl TxHandle {
         p.vox_enabled = enabled;
         p.vox_threshold_db = threshold_db.clamp(VOX_THRESHOLD_RANGE_DB.0, VOX_THRESHOLD_RANGE_DB.1);
         p.vox_hang_ms = hang_ms.clamp(VOX_HANG_RANGE_MS.0, VOX_HANG_RANGE_MS.1);
+    }
+
+    /// Anti-VOX on or off, and its gain (dB) -- see VoxDetector.
+    pub fn set_antivox(&self, enabled: bool, gain_db: f32) {
+        let mut p = self.params.lock().unwrap();
+        p.antivox_enabled = enabled;
+        p.antivox_gain_db = gain_db.clamp(ANTIVOX_GAIN_RANGE_DB.0, ANTIVOX_GAIN_RANGE_DB.1);
+    }
+
+    /// VOX's unkey guard, ms -- see VoxDetector.
+    pub fn set_vox_guard(&self, ms: u32) {
+        self.params.lock().unwrap().vox_guard_ms = ms.clamp(VOX_GUARD_RANGE_MS.0, VOX_GUARD_RANGE_MS.1);
     }
 
     /// See TxParams::filter.
@@ -3817,21 +3903,63 @@ mod mic_level_tests {
         let mut p = TxParams::default();
         let mut v = VoxDetector::new_idle();
         // Off: never keyed.
-        assert!(!v.update(&p, 0.0));
+        assert!(!v.update(&p, 0.0, 0.0, false));
         p.vox_enabled = true;
         p.vox_threshold_db = -20.0;
         p.vox_hang_ms = 500;
-        assert!(!v.update(&p, -30.0));
-        assert!(v.update(&p, -20.0));
+        assert!(!v.update(&p, -30.0, 0.0, false));
+        assert!(v.update(&p, -20.0, 0.0, false));
         // Quiet, within the hang time: still keyed.
-        assert!(v.update(&p, -50.0));
+        assert!(v.update(&p, -50.0, 0.0, false));
         // Past it: not.
         v.last_above = Some(Instant::now() - Duration::from_millis(600));
-        assert!(!v.update(&p, -50.0));
+        assert!(!v.update(&p, -50.0, 0.0, false));
         // Turned off while keyed: drops at once.
-        assert!(v.update(&p, -10.0));
+        assert!(v.update(&p, -10.0, 0.0, false));
         p.vox_enabled = false;
-        assert!(!v.update(&p, -10.0));
+        assert!(!v.update(&p, -10.0, 0.0, false));
+    }
+
+    #[test]
+    fn vox_guard_after_transmitting() {
+        let mut p = TxParams::default();
+        p.vox_enabled = true;
+        p.vox_threshold_db = -20.0;
+        p.vox_guard_ms = 500;
+        let mut v = VoxDetector::new_idle();
+        // Transmitting, then back to receive: a relay click within the
+        // guard doesn't key.
+        assert!(!v.update(&p, -50.0, 0.0, true));
+        assert!(!v.update(&p, -10.0, 0.0, false));
+        // Past the guard, it does.
+        v.rx_since = Some(Instant::now() - Duration::from_millis(600));
+        assert!(v.update(&p, -10.0, 0.0, false));
+        // No guard: keys at once.
+        p.vox_guard_ms = 0;
+        let mut v = VoxDetector::new_idle();
+        assert!(!v.update(&p, -50.0, 0.0, true));
+        assert!(v.update(&p, -10.0, 0.0, false));
+    }
+
+    #[test]
+    fn antivox_needs_the_mic_to_beat_the_speakers() {
+        let mut p = TxParams::default();
+        p.vox_enabled = true;
+        p.vox_threshold_db = -20.0;
+        p.antivox_enabled = true;
+        p.antivox_gain_db = 10.0;
+        let mut v = VoxDetector::new_idle();
+        // Speakers at -20 dBFS: x +10 dB is about 0.32, so -12 dB (0.25)
+        // from the mic doesn't key, and -6 dB (0.5) does: 0.5 - 0.32 =
+        // 0.18 is above -20 dB (0.1).
+        assert!(!v.update(&p, -12.0, 0.1, false));
+        assert!(v.update(&p, -6.0, 0.1, false));
+        // Keyed: the hang runs on the mic alone.
+        assert!(v.update(&p, -50.0, 0.5, false));
+        // Off: -12 dB keys whatever the speakers.
+        p.antivox_enabled = false;
+        let mut v = VoxDetector::new_idle();
+        assert!(v.update(&p, -12.0, 0.1, false));
     }
 
     #[test]

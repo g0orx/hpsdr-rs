@@ -1965,6 +1965,13 @@ impl RadioSession {
         self.mox.load(Ordering::Relaxed)
     }
 
+    /// Bumped by every set_mox and force_mox_off: unchanged since a
+    /// set_mox(false) means its tail delay is still the latest word on
+    /// MOX (main.rs's VOX uses it to take back its own tail).
+    pub fn mox_generation(&self) -> u32 {
+        self.mox_tail_generation.load(Ordering::Relaxed)
+    }
+
     /// Network radios' Power -- see RadioSession::powered. Unkeys first,
     /// as `stop` does. USB radios are paused/restarted by the caller.
     pub fn set_powered(&self, on: bool) {
@@ -4973,10 +4980,13 @@ fn fill_rx_audio_payload(
 ) {
     let mut buf = rx_audio.lock().unwrap();
     let mut b = HEADER_SIZE;
+    // Anti-VOX: see audio::SPEAKER_PEAK.
+    let mut peak = 0.0f32;
     while b + 8 <= USB_FRAME_SIZE {
         let t = pacer.frac as f32;
         let left = pacer.prev.0 + (pacer.next.0 - pacer.prev.0) * t;
         let right = pacer.prev.1 + (pacer.next.1 - pacer.prev.1) * t;
+        peak = peak.max(left.abs()).max(right.abs());
         let (left, right) = if swap { (right, left) } else { (left, right) };
         let l = (left.clamp(-1.0, 1.0) * 32767.0) as i16;
         let r = (right.clamp(-1.0, 1.0) * 32767.0) as i16;
@@ -4997,6 +5007,7 @@ fn fill_rx_audio_payload(
             pacer.next = buf.pop_front().unwrap_or(pacer.prev);
         }
     }
+    crate::audio::note_speaker_peak([peak].iter());
 }
 
 /// Reference's own default pa_calibration-table gain, in dB, before
@@ -6849,9 +6860,12 @@ fn p2_audio_packet(seq: u32, rx_audio: &Mutex<VecDeque<(f32, f32)>>, swap: bool)
 
     let mut buf = rx_audio.lock().unwrap();
     let mut b = 4;
+    // Anti-VOX: see audio::SPEAKER_PEAK.
+    let mut peak = 0.0f32;
     for _ in 0..P2_AUDIO_SAMPLES_PER_FRAME {
         // Left, then right, as piHPSDR's new_protocol.c.
         let (left, right) = buf.pop_front().unwrap_or((0.0, 0.0));
+        peak = peak.max(left.abs()).max(right.abs());
         // See RADIO_AUDIO_SWAP.
         let (left, right) = if swap { (right, left) } else { (left, right) };
         let l = (left.clamp(-1.0, 1.0) * 32767.0) as i16;
@@ -6862,6 +6876,8 @@ fn p2_audio_packet(seq: u32, rx_audio: &Mutex<VecDeque<(f32, f32)>>, swap: bool)
         p[b + 3] = r as u8;
         b += 4;
     }
+    drop(buf);
+    crate::audio::note_speaker_peak([peak].iter());
     p
 }
 

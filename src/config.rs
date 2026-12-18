@@ -243,6 +243,16 @@ pub struct Config {
     /// VOX hang time, ms.
     #[serde(default)]
     pub vox_hang_ms: Option<u32>,
+    /// Anti-VOX on (see tx::VoxDetector). Missing means off.
+    #[serde(default)]
+    pub antivox_enabled: Option<bool>,
+    /// Anti-VOX gain, dB.
+    #[serde(default)]
+    pub antivox_gain_db: Option<f32>,
+    /// VOX's unkey guard, ms (see tx::VoxDetector). Missing means
+    /// tx::VOX_GUARD_DEFAULT_MS.
+    #[serde(default)]
+    pub vox_guard_ms: Option<u32>,
     /// TX graphic EQ -- see spectrum::EqualizerParams's doc comment.
     pub tx_eq: Option<EqualizerParams>,
     /// Speech Processor (WDSP compressor) on/off -- see

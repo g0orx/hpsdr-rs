@@ -664,7 +664,7 @@ transmits while the Mic level reaches the VOX threshold, the line drawn
 on the Mic meter while VOX is on. Click or drag on the meter to move the
 line. It's off each time hpsdr-rs starts; see
 [Settings → TX](17-settings-tx.md#tx-audio-source) for the threshold,
-the hang time and the details.
+the hang time, anti-VOX and the details.
 
 **Always bench-test into a dummy load at reduced drive before transmitting
 into a real antenna.** See the [top-level README](../../README.md) for the

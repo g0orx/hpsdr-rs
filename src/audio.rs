@@ -425,6 +425,30 @@ impl AudioOutput {
     }
 }
 
+/// Anti-VOX (tx::VoxDetector): the loudest sample of receiver audio
+/// played since the TX thread last took it, as f32 bits (a positive
+/// f32's bits order as the f32 does, so fetch_max works). Every PC
+/// output stream -- the main receiver's and the extra receivers' --
+/// adds to it, at the moment the audio is played rather than when it
+/// was queued, without the CW sidetone; so does the audio sent to the
+/// radio's own speaker or headphones (Send RX audio to radio), as each
+/// packet goes out -- otherwise the radio's speaker could key VOX
+/// unopposed.
+pub static SPEAKER_PEAK: AtomicU32 = AtomicU32::new(0);
+
+/// Adds `samples`' peak to SPEAKER_PEAK.
+pub fn note_speaker_peak<'a>(samples: impl IntoIterator<Item = &'a f32>) {
+    let peak = samples.into_iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    if peak > 0.0 {
+        SPEAKER_PEAK.fetch_max(peak.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Takes SPEAKER_PEAK, leaving 0.
+pub fn take_speaker_peak() -> f32 {
+    f32::from_bits(SPEAKER_PEAK.swap(0, Ordering::Relaxed))
+}
+
 /// Opens and starts an AudioOutput's stream on `device`. `failed`, if
 /// given, is set when the stream reports an error it won't recover from
 /// by itself (see OutputKeep).
@@ -508,6 +532,7 @@ fn build_output_stream(
                     }
                 }
                 drop(buf);
+                note_speaker_peak(data.iter());
                 if let Some(tone) = tone.as_mut() {
                     tone.mix(data, OUTPUT_CHANNELS as usize);
                 }
