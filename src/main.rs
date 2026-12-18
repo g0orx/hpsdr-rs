@@ -4863,6 +4863,31 @@ fn screen_wants_compact(screen: Option<egui::Vec2>) -> bool {
 /// applied then.
 static FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// When to bring the Settings window back over the main window, set just
+/// after the main window goes fullscreen. REAL REPORT: ticking Settings ->
+/// Display's Fullscreen put the main window over Settings, hiding it.
+/// Wayland ignores a program raising its own window, so there Settings is
+/// closed for a frame and opens again on top, as the RX n buttons do for
+/// extra receiver windows; elsewhere it's focused.
+static RAISE_SETTINGS_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether the Settings window is due to be brought forward (see
+/// RAISE_SETTINGS_AT), once: true at most once per fullscreen change.
+fn raise_settings_due(ctx: &egui::Context) -> bool {
+    let mut at = RAISE_SETTINGS_AT.lock().unwrap();
+    match *at {
+        Some(t) if std::time::Instant::now() >= t => {
+            *at = None;
+            true
+        }
+        Some(t) => {
+            ctx.request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
+            false
+        }
+        None => false,
+    }
+}
+
 fn set_theme_choice(choice: config::ThemeChoice) {
     let n = match choice {
         config::ThemeChoice::Dark => 0,
@@ -7487,6 +7512,12 @@ impl eframe::App for HpsdrApp {
         if fullscreen != self.applied_fullscreen {
             self.applied_fullscreen = fullscreen;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            if fullscreen {
+                // Once the desktop has made the window fullscreen.
+                *RAISE_SETTINGS_AT.lock().unwrap() =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+            }
             self.ui_prefs.fullscreen = fullscreen;
             self.ui_prefs.save();
         }
@@ -11302,7 +11333,19 @@ impl eframe::App for HpsdrApp {
                 }
 
                 let settings_viewport_id = egui::ViewportId::from_hash_of("settings_window");
-                if connected.show_settings_window {
+                // Over the main window again after it went fullscreen (see
+                // RAISE_SETTINGS_AT): on Wayland, not shown this frame, so
+                // it closes and opens again on top next frame.
+                let mut reopen_settings = false;
+                if connected.show_settings_window && raise_settings_due(ui.ctx()) {
+                    if running_on_wayland() {
+                        reopen_settings = true;
+                        ui.ctx().request_repaint();
+                    } else {
+                        ui.ctx().send_viewport_cmd_to(settings_viewport_id, egui::ViewportCommand::Focus);
+                    }
+                }
+                if connected.show_settings_window && !reopen_settings {
                     // This window, like every other, follows Settings ->
                     // Spectrum's Theme. It used to be always light (white
                     // background, dark text) whatever the main window's
