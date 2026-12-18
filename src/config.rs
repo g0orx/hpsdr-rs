@@ -1136,6 +1136,11 @@ pub struct UiPrefs {
     /// in Europe and most of the world, 75 in the Americas. Missing: 50.
     #[serde(default)]
     pub wfm_deemphasis_us: Option<u32>,
+    /// Settings -> Display's Fullscreen (also F11): the main window fills
+    /// the screen with no title bar. Missing in older files: off.
+    /// `--fullscreen` turns it on for that run whatever is saved here.
+    #[serde(default)]
+    pub fullscreen: bool,
 }
 
 /// See UiPrefs::layout.

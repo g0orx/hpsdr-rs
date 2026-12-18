@@ -43,6 +43,15 @@ size is in points, so at a UI Scale above 100% a screen counts as smaller.
 Next to it, Auto says which it chose and the screen size it went by.
 Like UI Scale, it's kept for next time on this computer.
 
+## Fullscreen
+
+**Fullscreen** makes the main window fill the screen, with no title bar --
+see the end of
+[Compact layout](02-main-window.md#compact-layout-small-screens). **F11**
+switches it too, and the checkbox follows. Like UI Scale, it's kept for
+next time on this computer, so hpsdr-rs starts fullscreen if you left it
+that way; `--fullscreen` starts it fullscreen whatever is saved.
+
 ## Window sizes
 
 The main window and each extra receiver window reopen at the size you

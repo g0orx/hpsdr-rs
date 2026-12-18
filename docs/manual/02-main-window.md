@@ -332,15 +332,16 @@ control isn't on screen -- in the compact layout, or with the control rows
 folded -- its name, new value and a bar show over the spectrum for a
 moment, e.g. **AF Gain -12 dB**. RIT and XIT show their offset the same way.
 
-To fill the screen with no title bar, start hpsdr-rs with `--fullscreen`,
-e.g. `hpsdr-rs --fullscreen` (with the AppImage,
+To fill the screen with no title bar, tick **Fullscreen** in
+[Settings → Display](16-settings-spectrum.md#fullscreen) (kept for next
+time) or press **F11**, or start hpsdr-rs with `--fullscreen`, e.g. `hpsdr-rs --fullscreen` (with the AppImage,
 `./hpsdr-rs-*.AppImage --fullscreen`; the other options are in
 [Getting Started](01-getting-started.md#command-line-options)). The window size saved for each radio
 isn't applied then. Settings opens in its own window over it, no bigger
 than the screen, its tabs scrolling when they don't fit. With no title
 bar to close the window, there's a **Quit** button under **Power** and
-**Stop** (in the compact layout, in **Menu**) and in the Discovery window, and **F11** leaves
-fullscreen, or goes back to it.
+**Stop** (in the compact layout, in **Menu**) and in the Discovery window, and **F11** or the
+**Fullscreen** checkbox leaves fullscreen, or goes back to it.
 
 ## Bands and modes
 

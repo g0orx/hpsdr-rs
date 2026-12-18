@@ -4780,6 +4780,9 @@ struct HpsdrApp {
     ui_prefs: config::UiPrefs,
     /// The theme last given to egui, to set it again only when it changes.
     applied_theme: Option<egui::ThemePreference>,
+    /// Fullscreen as the window last was (see FULLSCREEN), to change and
+    /// save it only when FULLSCREEN changes.
+    applied_fullscreen: bool,
     /// The theme the fonts were last set for (see fonts_for_theme).
     applied_font_theme: Option<egui::Theme>,
     /// The main window's minimum size last sent, see main_window_min_size.
@@ -4853,10 +4856,37 @@ fn screen_wants_compact(screen: Option<egui::Vec2>) -> bool {
     screen.is_some_and(|s| s.x < AUTO_COMPACT_BELOW.x || s.y < AUTO_COMPACT_BELOW.y)
 }
 
-/// `--fullscreen` on the command line: the main window fills the screen
-/// with no title bar, e.g. a Raspberry Pi with its 7" display. The window
-/// size saved per radio isn't applied then.
+/// The main window fills the screen with no title bar, e.g. a Raspberry
+/// Pi with its 7" display: `--fullscreen` on the command line, Settings ->
+/// Display's Fullscreen (saved, config::UiPrefs::fullscreen) or F11.
+/// HpsdrApp::ui applies a change. The window size saved per radio isn't
+/// applied then.
 static FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// When to bring the Settings window back over the main window, set just
+/// after the main window goes fullscreen. REAL REPORT: ticking Settings ->
+/// Display's Fullscreen put the main window over Settings, hiding it.
+/// Wayland ignores a program raising its own window, so there Settings is
+/// closed for a frame and opens again on top, as the RX n buttons do for
+/// extra receiver windows; elsewhere it's focused.
+static RAISE_SETTINGS_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether the Settings window is due to be brought forward (see
+/// RAISE_SETTINGS_AT), once: true at most once per fullscreen change.
+fn raise_settings_due(ctx: &egui::Context) -> bool {
+    let mut at = RAISE_SETTINGS_AT.lock().unwrap();
+    match *at {
+        Some(t) if std::time::Instant::now() >= t => {
+            *at = None;
+            true
+        }
+        Some(t) => {
+            ctx.request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
+            false
+        }
+        None => false,
+    }
+}
 
 fn set_theme_choice(choice: config::ThemeChoice) {
     let n = match choice {
@@ -5354,6 +5384,7 @@ impl HpsdrApp {
             main_window_geometry: None,
             ui_prefs,
             applied_theme: Some(egui::ThemePreference::Dark),
+            applied_fullscreen: FULLSCREEN.load(Ordering::Relaxed),
             applied_font_theme: None,
             applied_min_size: None,
             checked_screen_fit: false,
@@ -7472,11 +7503,23 @@ impl eframe::App for HpsdrApp {
         // Settings -> Display's UI Scale or Ctrl - / Ctrl + / Ctrl 0.
         let zoom = ui.ctx().zoom_factor();
         let choice = theme_choice();
-        // F11 toggles fullscreen (see FULLSCREEN), as in a web browser.
+        // F11 toggles fullscreen (see FULLSCREEN), as in a web browser,
+        // and so does Settings -> Display's Fullscreen. Kept for next time.
         if ui.input(|i| i.key_pressed(egui::Key::F11)) {
-            let fullscreen = !FULLSCREEN.load(Ordering::Relaxed);
-            FULLSCREEN.store(fullscreen, Ordering::Relaxed);
+            FULLSCREEN.fetch_xor(true, Ordering::Relaxed);
+        }
+        let fullscreen = FULLSCREEN.load(Ordering::Relaxed);
+        if fullscreen != self.applied_fullscreen {
+            self.applied_fullscreen = fullscreen;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            if fullscreen {
+                // Once the desktop has made the window fullscreen.
+                *RAISE_SETTINGS_AT.lock().unwrap() =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+            }
+            self.ui_prefs.fullscreen = fullscreen;
+            self.ui_prefs.save();
         }
         // The layout: as chosen, or for Auto, by the screen's size.
         let layout = layout_choice();
@@ -11290,7 +11333,19 @@ impl eframe::App for HpsdrApp {
                 }
 
                 let settings_viewport_id = egui::ViewportId::from_hash_of("settings_window");
-                if connected.show_settings_window {
+                // Over the main window again after it went fullscreen (see
+                // RAISE_SETTINGS_AT): on Wayland, not shown this frame, so
+                // it closes and opens again on top next frame.
+                let mut reopen_settings = false;
+                if connected.show_settings_window && raise_settings_due(ui.ctx()) {
+                    if running_on_wayland() {
+                        reopen_settings = true;
+                        ui.ctx().request_repaint();
+                    } else {
+                        ui.ctx().send_viewport_cmd_to(settings_viewport_id, egui::ViewportCommand::Focus);
+                    }
+                }
+                if connected.show_settings_window && !reopen_settings {
                     // This window, like every other, follows Settings ->
                     // Spectrum's Theme. It used to be always light (white
                     // background, dark text) whatever the main window's
@@ -13755,8 +13810,8 @@ impl eframe::App for HpsdrApp {
                                             .on_hover_text(
                                                 "For a small screen such as the 7\" 800x480 Raspberry Pi \
                                                  display: a toolbar of large buttons under the spectrum \
-                                                 opens the control rows as popups. Start with \
-                                                 --fullscreen to fill the screen.",
+                                                 opens the control rows as popups. Fullscreen, \
+                                                 below, fills the screen.",
                                             );
                                         if choice != layout_choice() {
                                             set_layout_choice(choice);
@@ -13775,6 +13830,21 @@ impl eframe::App for HpsdrApp {
                                             }
                                         }
                                     });
+                                    // See FULLSCREEN. Applied and saved by
+                                    // HpsdrApp::ui, as F11 is.
+                                    let mut fullscreen = FULLSCREEN.load(Ordering::Relaxed);
+                                    if ui
+                                        .checkbox(&mut fullscreen, "Fullscreen")
+                                        .on_hover_text(
+                                            "The main window fills the screen, with no title bar. \
+                                             Kept for next time. F11 also switches it, and \
+                                             --fullscreen starts that way.",
+                                        )
+                                        .changed()
+                                    {
+                                        FULLSCREEN.store(fullscreen, Ordering::Relaxed);
+                                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                                    }
                                     ui.separator();
                                     ui.horizontal(|ui| {
                                         ui.label("Spectrum");
@@ -22426,6 +22496,8 @@ fn main() -> eframe::Result<()> {
     // now keyed per-radio (see Config::window_geometry's doc comment),
     // so there's nothing to seed until a specific radio is chosen; see
     // the DiscoveryAction::Start handler in ui() for where that happens.
+    // --fullscreen, or as last left (Settings -> Display's Fullscreen, F11).
+    let fullscreen = fullscreen || config::UiPrefs::load().fullscreen;
     FULLSCREEN.store(fullscreen, Ordering::Relaxed);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
