@@ -540,6 +540,10 @@ pub struct Config {
     /// See radio::MIC_BOOST (Settings -> TX). Missing means off.
     #[serde(default)]
     pub mic_boost: Option<bool>,
+    /// See radio::HL2_ATU_TUNE (Settings -> TX, HL2 only). Missing means
+    /// off.
+    #[serde(default)]
+    pub hl2_atu_tune: Option<bool>,
     /// See radio::MIC_XLR (Settings -> TX, G2 only). Missing means the
     /// 3.5 mm jack.
     #[serde(default)]
