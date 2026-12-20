@@ -84,8 +84,8 @@ can import that mapping instead of re-learning every control by hand:
 1. In Thetis, open **Setup -> MIDI -> Configure MIDI**, then use **Save
    Mapping As** (in the window that opens, or a device-setup sub-window
    reached from it) to export your mapping to an XML file.
-2. In hpsdr-rs, click **Import Thetis Midi2Cat XML...** (next to
-   **Bindings:**) and pick that file.
+2. In hpsdr-rs, click **Import Thetis Midi2Cat XML...** (under
+   **Bindings**) and pick that file.
 3. A summary appears underneath the button: how many controls imported,
    and how many were skipped (with a reason for each).
 

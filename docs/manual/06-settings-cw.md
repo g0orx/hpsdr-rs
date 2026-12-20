@@ -33,7 +33,7 @@ shared by every receiver; each receiver turns APF on or off itself.
 - **Gain** -- 0-100, 0 by default: 0 leaves the peak's level unchanged,
   100 raises it by 10 dB.
 
-## Keyer (radio's own built-in/internal keyer)
+## Keyer
 
 These controls configure the radio's own CW keyer, for a paddle wired
 directly into the radio -- **not** a paddle connected to this PC. hpsdr-rs

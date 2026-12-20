@@ -2128,7 +2128,7 @@ fn tx_profile_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> boo
     });
     let mut chosen = None;
     ui.horizontal(|ui| {
-        ui.label("TX Profile:");
+        ui.label("Profile:");
         let shown = match &current {
             Some(name) if modified => format!("{name} (changed)"),
             Some(name) => name.clone(),
@@ -2194,7 +2194,6 @@ fn tx_profile_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> boo
 fn tx_filter_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool {
     let mut filter = connected.tx_filter;
     ui.horizontal(|ui| {
-        ui.label("TX Filter:");
         ui.checkbox(&mut filter.use_rx, "Use RX filter").on_hover_text(
             "Transmit through the receive filter, as set in the main window (the default). Off, the \
              TX filter has its own edges.",
@@ -2580,6 +2579,7 @@ fn dispatch_midi_event(connected: &mut ConnectedState, ev: RawMidiEvent, freq_hz
 /// controller.json as it changes; the hardware is set up again when a line
 /// or the controller changes. Returns true if anything changed.
 fn render_controller_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool {
+    ui.strong("Front panel controller");
     ui.weak(
         "A piHPSDR front panel wired to this Raspberry Pi: rotary encoders and their push buttons on \
          GPIO lines and, on Controller 2 and the G2 panel, 16 switches on an MCP23017 on I2C; or the \
@@ -11789,7 +11789,8 @@ impl eframe::App for HpsdrApp {
                             egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
                             match connected.settings_tab {
                                 SettingsTab::Network => {
-                                    ui.strong("rigctl (for WSJT-X's \"Hamlib NET rigctl\", etc.):");
+                                    ui.strong("rigctl");
+                                    ui.weak("For WSJT-X's \"Hamlib NET rigctl\", and other programs that use rigctl.");
                                     ui.horizontal(|ui| {
                                         let running = connected.rigctl_server.is_some();
                                         ui.add_enabled(
@@ -11860,7 +11861,8 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(4.0);
                                     ui.separator();
                                     ui.add_space(4.0);
-                                    ui.strong("TCI (Transceiver Control Interface):");
+                                    ui.strong("TCI");
+                                    ui.weak("Transceiver Control Interface.");
                                     ui.horizontal(|ui| {
                                         let running = connected.tci_server.is_some();
                                         ui.add_enabled(
@@ -11962,7 +11964,8 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(4.0);
                                     ui.separator();
                                     ui.add_space(4.0);
-                                    ui.strong("Web client (hpsdr-remote in a browser -- phone, tablet or computer):");
+                                    ui.strong("Web client");
+                                    ui.weak("hpsdr-remote in a browser, on a phone, tablet or computer.");
                                     ui.horizontal(|ui| {
                                         let running = connected.web_server.is_some();
                                         // REAL REQUEST (2026-11-08): two copies of hpsdr-rs on
@@ -12110,6 +12113,7 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(4.0);
                                     ui.separator();
                                     ui.add_space(4.0);
+                                    ui.strong("CW from clients");
                                     ui.horizontal(|ui| {
                                         ui.label("Plain CW from CAT, rigctl and TCI means:");
                                         let mut plain = spectrum::PLAIN_CW.load(Ordering::Relaxed);
@@ -12130,9 +12134,12 @@ impl eframe::App for HpsdrApp {
                                          CWU from 10 MHz up.",
                                     );
                                     ui.add_space(4.0);
-                                    ui.strong(
-                                        "CAT (Kenwood TS-2000 emulation, for loggers/rig-control software \
-                                         e.g. N1MM+, Log4OM, DXLab Commander, Ham Radio Deluxe):",
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    ui.strong("CAT");
+                                    ui.weak(
+                                        "Kenwood TS-2000 emulation, for loggers and rig-control programs such as \
+                                         N1MM+, Log4OM, DXLab Commander and Ham Radio Deluxe.",
                                     );
                                     ui.horizontal(|ui| {
                                         let running = connected.cat_server.is_some();
@@ -12192,9 +12199,12 @@ impl eframe::App for HpsdrApp {
                                     }
 
                                     ui.add_space(4.0);
-                                    ui.label(
-                                        "CAT on serial ports -- for an amplifier, ATU or band decoder that \
-                                         follows the band over a Kenwood CAT cable, or a program on a COM port:",
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    ui.strong("CAT on serial ports");
+                                    ui.weak(
+                                        "For an amplifier, ATU or band decoder that follows the band over a \
+                                         Kenwood CAT cable, or a program on a COM port.",
                                     );
                                     let shared = cat_shared(connected);
                                     let connected_demod_params = connected.spectrum.demod_params_handle();
@@ -12356,6 +12366,7 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(4.0);
                                     ui.separator();
                                     ui.add_space(4.0);
+                                    ui.strong("Addresses");
                                     ui.weak(
                                         "Format: address:port -- each protocol above shows its own default \
                                          (0.0.0.0 listens on every network interface, so another machine on \
@@ -12370,7 +12381,7 @@ impl eframe::App for HpsdrApp {
                                 }
 
                                 SettingsTab::Firmware => {
-                                    ui.label("Firmware / IP configuration:");
+                                    ui.strong("Firmware and IP address");
                                     if ui
                                         .button("Firmware Update...")
                                         .on_hover_text(
@@ -12394,7 +12405,7 @@ impl eframe::App for HpsdrApp {
                                     }
                                 }
                                 SettingsTab::Midi => {
-                                    ui.label("MIDI control surface:");
+                                    ui.strong("MIDI control surface");
                                     let mut midi_enabled_ui = connected.midi.enabled.load(Ordering::Relaxed);
                                     if ui.checkbox(&mut midi_enabled_ui, "Enable MIDI control").changed() {
                                         connected.midi.enabled.store(midi_enabled_ui, Ordering::Relaxed);
@@ -12477,6 +12488,7 @@ impl eframe::App for HpsdrApp {
                                     ui.separator();
                                     ui.add_space(8.0);
 
+                                    ui.strong("Learn");
                                     ui.horizontal(|ui| {
                                         if ui
                                             .add(egui::Button::selectable(connected.midi_learn.listening, "Learn"))
@@ -12673,8 +12685,8 @@ impl eframe::App for HpsdrApp {
                                     ui.separator();
                                     ui.add_space(8.0);
 
+                                    ui.strong("Bindings");
                                     ui.horizontal(|ui| {
-                                        ui.label("Bindings:");
                                         if ui
                                             .button("Import Thetis Midi2Cat XML...")
                                             .on_hover_text(
@@ -12846,6 +12858,7 @@ impl eframe::App for HpsdrApp {
                                 }
 
                                 SettingsTab::About => {
+                                    ui.strong("Radio");
                                     ui.add_space(4.0);
                                     egui::Grid::new("about_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                                         ui.label("Board:");
@@ -12930,6 +12943,7 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(16.0);
                                     ui.separator();
                                     ui.add_space(8.0);
+                                    ui.strong("Connection");
                                     let (lost, received, gaps) = stutter_counts(connected);
                                     let counts_packets = matches!(connected.device.protocol, 1 | 2)
                                         && !matches!(
@@ -12979,6 +12993,7 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(16.0);
                                     ui.separator();
                                     ui.add_space(8.0);
+                                    ui.strong("hpsdr-rs");
                                     // CARGO_PKG_VERSION is baked in at compile time from
                                     // Cargo.toml's own [package] version -- always in sync,
                                     // no separate version constant to keep updated by hand.
@@ -13000,6 +13015,7 @@ impl eframe::App for HpsdrApp {
                                 }
 
                                 SettingsTab::Cw => {
+                                    ui.strong("CW pitch");
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
                                         ui.label("CW Pitch:").on_hover_text(
@@ -13024,7 +13040,7 @@ impl eframe::App for HpsdrApp {
                                     // As Thetis's Setup -> DSP -> Audio -> APF;
                                     // the APF button (DSP row, CW modes)
                                     // turns it on. See spectrum::ApfSettings.
-                                    ui.label("CW Audio Peak Filter (APF):").on_hover_text(
+                                    ui.strong("Audio peak filter (APF)").on_hover_text(
                                         "A narrow audio peak on the CW pitch, for every receiver. \
                                          Turned on with the APF button in the DSP controls, shown \
                                          in CWL/CWU.",
@@ -13079,7 +13095,7 @@ impl eframe::App for HpsdrApp {
                                     }
                                     ui.separator();
 
-                                    ui.label("Keyer (radio's own built-in/internal keyer):");
+                                    ui.strong("Keyer");
                                     ui.weak(
                                         "Configures the radio's own CW keyer for a paddle wired \
                                          directly into the radio -- not a paddle connected to this PC.",
@@ -13224,6 +13240,7 @@ impl eframe::App for HpsdrApp {
                                     });
 
                                     ui.separator();
+                                    ui.strong("PC sidetone");
                                     let mut pc_sidetone = connected.cw_sidetone.enabled.load(Ordering::Relaxed);
                                     if ui
                                         .checkbox(&mut pc_sidetone, "PC Sidetone")
@@ -13242,7 +13259,7 @@ impl eframe::App for HpsdrApp {
                                     }
 
                                     ui.separator();
-                                    ui.label("CW Text Messages:").on_hover_text(
+                                    ui.strong("CW text messages").on_hover_text(
                                         "Up to 5 saved messages, sent as real CW via the main \
                                          window's Send control -- at the Speed/Weight set above, \
                                          through the radio's own transmitter (not the internal \
@@ -13259,7 +13276,7 @@ impl eframe::App for HpsdrApp {
                                     }
 
                                     ui.separator();
-                                    ui.label("Remote Paddle Keys:").on_hover_text(
+                                    ui.strong("Remote paddle keys").on_hover_text(
                                         "For a key or paddle plugged into a web or thin client as a \
                                          keyboard (e.g. a small microcontroller on a phone's USB \
                                          port): the key it holds down while the dit paddle -- or a \
@@ -13293,6 +13310,7 @@ impl eframe::App for HpsdrApp {
                                 }
 
                                 SettingsTab::Agc => {
+                                    ui.strong("Receiver");
                                     ui.label("Sample Rate:");
                                     ui.horizontal_wrapped(|ui| {
                                         // RX-888: its own NCO+CIC software DDC (rx888.rs) can
@@ -13444,7 +13462,7 @@ impl eframe::App for HpsdrApp {
                                     // capped/missing while the P2 equivalent
                                     // works fine.
                                     let current_adc = connected.session.adc.load(Ordering::Relaxed);
-                                    ui.label("ADC:");
+                                    ui.strong("ADC");
                                     ui.horizontal_wrapped(|ui| {
                                         for adc in 0..connected.device.adcs as u32 {
                                             let selected = adc == current_adc;
@@ -13468,6 +13486,7 @@ impl eframe::App for HpsdrApp {
                                     // rx_gain_slider. Only the RTL-SDR's own tuner
                                     // options stay here.
                                     if let Some(controls) = connected.session.rtlsdr_controls.clone() {
+                                        ui.strong("RTL-SDR tuner");
                                         let mut agc = controls.tuner_agc.load(Ordering::Relaxed);
                                         // Same test rtlsdr_control_loop uses to pick the
                                         // ADC branch: the tuner (and its gain) is bypassed.
@@ -13588,7 +13607,7 @@ impl eframe::App for HpsdrApp {
 
                                     // Where this computer plays RX audio (moved from the
                                     // old Audio tab), next to sending it to the radio.
-                                    ui.label("RX audio:");
+                                    ui.strong("RX audio");
                                     ui.horizontal(|ui| {
                                         ui.label("Output device:");
                                         let devices = audio::device_lists().0;
@@ -13778,6 +13797,7 @@ impl eframe::App for HpsdrApp {
                                         ui.separator();
                                     }
 
+                                    ui.strong("AGC");
                                     ui.horizontal_wrapped(|ui| {
                                         let mut attack = agc_params.agc_attack_ms;
                                         ui.label("Attack:");
@@ -13885,6 +13905,8 @@ impl eframe::App for HpsdrApp {
                                     // own doc comment for why this is a
                                     // real, persisted control rather than
                                     // a guessed per-board default.
+                                    ui.separator();
+                                    ui.strong("S-meter");
                                     ui.horizontal_wrapped(|ui| {
                                         let mut meter_cal = agc_params.meter_calibration_db;
                                         ui.label("S-Meter Cal:").on_hover_text(
@@ -13912,7 +13934,7 @@ impl eframe::App for HpsdrApp {
                                     // freq_cal.rs.
                                     if radio::has_freq_correction(connected.device.board) {
                                         ui.separator();
-                                        ui.label(egui::RichText::new("Frequency calibration").strong());
+                                        ui.strong("Frequency calibration");
                                         ui.horizontal_wrapped(|ui| {
                                             ui.label("Correction factor:");
                                             let mut factor = radio::freq_correction();
@@ -13993,6 +14015,7 @@ impl eframe::App for HpsdrApp {
                                     }
 
                                     ui.separator();
+                                    ui.strong("Noise blanker");
                                     ui.horizontal(|ui| {
                                         let mut nb_threshold = connected.spectrum.nb_threshold();
                                         ui.label("NB Threshold:");
@@ -14011,6 +14034,7 @@ impl eframe::App for HpsdrApp {
                                     ui.weak("Shared by both NB and NB2 (toggle either on the main panel).");
 
                                     ui.separator();
+                                    ui.strong("Neural noise reduction (NNR)");
                                     ui.horizontal(|ui| {
                                         let mut mask_floor = agc_params.nnr_mask_floor_db;
                                         ui.label("NNR Mask Floor:");
@@ -14048,6 +14072,7 @@ impl eframe::App for HpsdrApp {
                                 }
 
                                 SettingsTab::Spectrum => {
+                                    ui.strong("Appearance");
                                     // See config::UiPrefs::zoom. Saved by
                                     // HpsdrApp::ui when it changes.
                                     ui.horizontal(|ui| {
@@ -14150,8 +14175,8 @@ impl eframe::App for HpsdrApp {
                                         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                                     }
                                     ui.separator();
+                                    ui.strong("Spectrum");
                                     ui.horizontal(|ui| {
-                                        ui.label("Spectrum");
                                         ui.label("Low:");
                                         ui.add_enabled_ui(!connected.db_low_auto, |ui| {
                                             let mut low = connected.db_low;
@@ -14237,6 +14262,7 @@ impl eframe::App for HpsdrApp {
                                     );
 
                                     ui.separator();
+                                    ui.strong("Waterfall");
                                     if ui
                                         .checkbox(&mut connected.waterfall_enabled, "Enable Waterfall")
                                         .on_hover_text(
@@ -14261,7 +14287,6 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.label("Waterfall");
                                         let mut wlow = connected.waterfall_db_low;
                                         ui.label("Low:");
                                         let changed = ui
@@ -14359,7 +14384,7 @@ impl eframe::App for HpsdrApp {
                                     );
 
                                     ui.separator();
-                                    ui.label("While transmitting:");
+                                    ui.strong("While transmitting");
                                     ui.weak(
                                         "A locally-picked-up TX signal is typically far \
                                          stronger than weak RX signals -- separate range so \
@@ -14432,10 +14457,13 @@ impl eframe::App for HpsdrApp {
                                          parts are confirmed vs. best-effort guesses.",
                                     );
                                     ui.add_space(8.0);
+                                    ui.strong("TX profile");
                                     if tx_profile_settings(ui, connected) {
                                         settings_changed = true;
                                     }
                                     ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.strong("Power and Tune");
 
                                     // A Pluto's drive is in dB (main window's
                                     // TX Drive), with no watts to cap.
@@ -14558,6 +14586,8 @@ impl eframe::App for HpsdrApp {
                                         ui.label(":1");
                                     });
                                     ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.strong("Timing");
 
                                     ui.horizontal(|ui| {
                                         ui.label("TX Tail Delay:");
@@ -14618,6 +14648,8 @@ impl eframe::App for HpsdrApp {
                                          20-50 ms is typical.",
                                     );
                                     ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.strong("Bands");
 
                                     // Real request: a safety default
                                     // against accidentally transmitting
@@ -14664,6 +14696,8 @@ impl eframe::App for HpsdrApp {
                                     // sourced story on why CESSB is a sub-option of the
                                     // compressor, not an independent toggle.
                                     if let Some(tx) = connected.tx_handle.as_ref() {
+                                        ui.separator();
+                                        ui.strong("Speech processor");
                                         // Real request: grey out (and force off in WDSP, see
                                         // Mode::is_digital's doc comment) on DIGU/DIGL -- the
                                         // checkboxes below still show/save whatever the user
@@ -14736,6 +14770,8 @@ impl eframe::App for HpsdrApp {
                                         }
                                     }
                                     ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.strong("TX filter");
                                     if tx_filter_settings(ui, connected) {
                                         settings_changed = true;
                                     }
@@ -14754,6 +14790,8 @@ impl eframe::App for HpsdrApp {
                                     // that tab's "Feedback Attenuation" slider -- adjusting either
                                     // one changes both.
                                     if !matches!(connected.device.board, Boards::HermesLite | Boards::HermesLite2) {
+                                        ui.separator();
+                                        ui.strong("Receiver protection");
                                         let mut tx_atten = connected
                                             .session
                                             .ps_tx_attenuation
@@ -14787,6 +14825,8 @@ impl eframe::App for HpsdrApp {
                                         ui.add_space(8.0);
                                     }
 
+                                    ui.separator();
+                                    ui.strong("Transmit");
                                     // RX-888: receive-only hardware, no TX capability at
                                     // all -- don't let this checkbox re-enable the MOX/
                                     // TUNE/etc. row the connect-time override above hides.
@@ -14936,7 +14976,7 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(4.0);
 
                                     // This computer's mic (moved from the old Audio tab).
-                                    ui.label("Local mic:");
+                                    ui.strong("Microphone");
                                     ui.horizontal(|ui| {
                                         ui.label("Input device:");
                                         let devices = audio::device_lists().1;
@@ -15086,6 +15126,9 @@ impl eframe::App for HpsdrApp {
                                     }
 
                                     // VOX -- see tx::VoxDetector and frame_logic.
+                                    ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.strong("VOX");
                                     ui.horizontal_wrapped(|ui| {
                                         if ui
                                             .checkbox(&mut connected.vox_enabled, "VOX")
@@ -15222,6 +15265,11 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
 
+                                    if radio::has_mic_boost(connected.device.board) || radio::has_mic_xlr(connected.device.board) {
+                                        ui.add_space(8.0);
+                                        ui.separator();
+                                        ui.strong("Radio mic");
+                                    }
                                     if radio::has_mic_boost(connected.device.board) {
                                         let mut mic_boost = radio::MIC_BOOST.load(Ordering::Relaxed);
                                         if ui
@@ -15258,6 +15306,8 @@ impl eframe::App for HpsdrApp {
                                     }
 
                                     ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.strong("FM");
                                     ui.horizontal(|ui| {
                                         ui.label("FM deviation:");
                                         for (hz, label) in [
@@ -15285,6 +15335,8 @@ impl eframe::App for HpsdrApp {
                                     // source audio" apart from "introduced downstream".
                                     if connected.tx_handle.is_some() {
                                         ui.add_space(8.0);
+                                        ui.separator();
+                                        ui.strong("Monitor");
                                         let mut monitoring = connected.tx_monitor_on;
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut monitoring, "Monitor TX Audio").changed() {
@@ -15326,7 +15378,7 @@ impl eframe::App for HpsdrApp {
                                     ) {
                                         ui.add_space(8.0);
                                         ui.separator();
-                                        ui.label("Radio Mic Connector:");
+                                        ui.strong("Radio mic connector");
 
                                         let mut ptt_on_tip =
                                             connected.session.mic_ptt_on_tip.load(Ordering::Relaxed);
@@ -15386,6 +15438,7 @@ impl eframe::App for HpsdrApp {
                                     // per-band calibration to make the
                                     // main panel's TX Power (W) slider
                                     // mean anything close to accurate.
+                                    ui.strong("PA gain per band");
                                     ui.add_space(4.0);
                                     for band in &BANDS {
                                         // Same reachable-band filter as
@@ -15461,8 +15514,9 @@ impl eframe::App for HpsdrApp {
                                     ui.add_space(10.0);
                                     ui.separator();
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        "Drive Level Linearization -- dB adjustment (subtracted from \
+                                    ui.strong("Drive level linearization");
+                                    ui.weak(
+                                        "dB adjustment (subtracted from \
                                          the base gain above) at each % of the power PA Calibration \
                                          was itself set at. Key Tune at each of those levels and adjust \
                                          until the meter matches; 0 = no adjustment.",
@@ -15516,6 +15570,7 @@ impl eframe::App for HpsdrApp {
                                     // add/remove list, matching how
                                     // piHPSDR's own XVTR menu presents a
                                     // fixed 10-row grid.
+                                    ui.strong("Transverters");
                                     ui.add_space(4.0);
                                     ui.label(
                                         "Transverters convert this radio's real tunable range (its \
@@ -15593,6 +15648,7 @@ impl eframe::App for HpsdrApp {
                                     // harmless on boards without the
                                     // physical outputs, same as PA
                                     // Calibration.
+                                    ui.strong("Open collector outputs");
                                     ui.add_space(4.0);
                                     ui.label(
                                         "Open Collector outputs (OC1-OC7) are general-purpose relay \
@@ -15619,7 +15675,9 @@ impl eframe::App for HpsdrApp {
                                     // TX ADC0 Attenuation in the TX tab.
                                     if !matches!(connected.device.board, Boards::HermesLite | Boards::HermesLite2) {
                                         let current_fb = connected.session.filter_board.load(Ordering::Relaxed);
-                                        ui.label("Filter Board:");
+                                        ui.separator();
+                                        ui.strong("Filter board");
+
                                         ui.horizontal(|ui| {
                                             for (value, label) in [
                                                 (FILTER_BOARD_NONE, "None"),
@@ -15751,6 +15809,8 @@ impl eframe::App for HpsdrApp {
                                         }
                                     }
                                     ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.strong("Outputs per band");
                                     // Every row emits exactly the same 15
                                     // cells (Band + 7 Rx + 7 Tx) so the
                                     // header's per-OC-number columns line
@@ -15853,6 +15913,7 @@ impl eframe::App for HpsdrApp {
                                     // agnostic (no per-board gating), same as
                                     // Open Collector just above -- harmless
                                     // on a board with only one antenna port.
+                                    ui.strong("Antennas per band");
                                     ui.add_space(4.0);
                                     ui.label(
                                         "Alex's RX antenna ports (ANT1-3, EXT1/EXT2, XVTR) and TX \
@@ -16005,6 +16066,7 @@ impl eframe::App for HpsdrApp {
                                     // the checkbox below actually requests
                                     // from the radio; tx::PsParams/PsStatus
                                     // for the live calibration controls.
+                                    ui.strong("PureSignal");
                                     ui.add_space(4.0);
                                     if ui
                                         .checkbox(&mut connected.puresignal_reserve, "Reserve receivers for PureSignal")
@@ -16087,6 +16149,8 @@ impl eframe::App for HpsdrApp {
                                     if connected.puresignal_enabled {
                                         if let Some(tx) = &connected.tx_handle {
                                             ui.add_space(6.0);
+                                            ui.separator();
+                                            ui.strong("Calibration");
 
                                             let mut ps_enabled = connected.ps_enabled;
                                             if ui
@@ -16123,6 +16187,8 @@ impl eframe::App for HpsdrApp {
                                             );
 
                                             let status = *tx.ps_status.lock().unwrap();
+                                            ui.separator();
+                                            ui.strong("Status");
                                             ui.horizontal(|ui| {
                                                 ui.label("Feedback level:");
                                                 // Confirmed ranges (Thetis/piHPSDR):
@@ -16221,6 +16287,8 @@ impl eframe::App for HpsdrApp {
                                                 connected.device.board,
                                                 Boards::HermesLite | Boards::HermesLite2
                                             ) {
+                                                ui.separator();
+                                                ui.strong("Feedback attenuation");
                                                 let mut ps_atten = connected
                                                     .session
                                                     .ps_tx_attenuation
@@ -16364,6 +16432,9 @@ impl eframe::App for HpsdrApp {
                                             }
 
                                             ui.add_space(4.0);
+                                            ui.separator();
+                                            ui.strong("Advanced");
+                                            ui.weak("Rarely need changing from the defaults.");
                                             let mut hw_peak = connected.ps_hw_peak;
                                             ui.horizontal(|ui| {
                                                 ui.label("HW Peak:");
@@ -16476,7 +16547,6 @@ impl eframe::App for HpsdrApp {
                                                     settings_changed = true;
                                                 }
                                             });
-                                            ui.weak("Advanced -- rarely need changing from the defaults.");
                                         } else {
                                             ui.weak("TX must be enabled for PureSignal calibration controls.");
                                         }
@@ -16489,6 +16559,7 @@ impl eframe::App for HpsdrApp {
                                     // diversity_enabled/diversity_gain_db/
                                     // diversity_phase_deg's doc comments for the
                                     // combining formula.
+                                    ui.strong("Diversity");
                                     ui.add_space(4.0);
                                     let mut diversity_enabled = connected.diversity_enabled;
                                     // Mutually exclusive with PureSignal -- see that
@@ -16571,6 +16642,7 @@ impl eframe::App for HpsdrApp {
                                     // 10-band), ported from piHPSDR's equalizer_menu.c
                                     // (which the user originally wrote, 3-band only --
                                     // 10-band added here per explicit request).
+                                    ui.strong("Equalizer");
                                     if connected.tx_handle.is_some() {
                                         ui.horizontal(|ui| {
                                             for (is_tx, label) in [(false, "RX"), (true, "TX")] {
@@ -21469,6 +21541,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
         SettingsTab::About => rx.settings_tab = SettingsTab::Agc,
 
         SettingsTab::Agc => {
+            ui.strong("Receiver");
             ui.label("Sample Rate:");
             // Disabled on Protocol 1 -- unlike P2 (where each DDC really
             // can run its own independent decimation rate), P1 has a
@@ -21515,7 +21588,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             ui.separator();
 
             let current_adc = rx.adc.load(Ordering::Relaxed);
-            ui.label("ADC:");
+            ui.strong("ADC");
             ui.horizontal_wrapped(|ui| {
                 for adc in 0..rx.num_adcs as u32 {
                     let selected = adc == current_adc;
@@ -21538,6 +21611,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             }
             ui.separator();
 
+            ui.strong("AGC");
             ui.horizontal_wrapped(|ui| {
                 let mut attack = agc_params.agc_attack_ms;
                 ui.label("Attack:");
@@ -21579,6 +21653,8 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
 
             // See the main window's identical control (main.rs) for the
             // real report this fixes.
+            ui.separator();
+            ui.strong("S-meter");
             ui.horizontal_wrapped(|ui| {
                 let mut meter_cal = agc_params.meter_calibration_db;
                 ui.label("S-Meter Cal:").on_hover_text(
@@ -21593,6 +21669,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             });
 
             ui.separator();
+            ui.strong("Noise blanker");
             ui.horizontal(|ui| {
                 let mut nb_threshold = rx.spectrum.nb_threshold();
                 ui.label("NB Threshold:");
@@ -21604,6 +21681,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             ui.weak("Shared by both NB and NB2 (toggle either on this window's main panel).");
             ui.separator();
 
+            ui.strong("Neural noise reduction (NNR)");
             ui.horizontal(|ui| {
                 let mut mask_floor = agc_params.nnr_mask_floor_db;
                 ui.label("NNR Mask Floor:");
@@ -21628,6 +21706,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             ui.weak("NNR (Neural NR) only.");
             ui.separator();
 
+            ui.strong("Audio");
             ui.horizontal(|ui| {
                 // Same picker/behavior as the main window's Settings ->
                 // Audio "Output device" -- independent per receiver, so
@@ -21686,8 +21765,8 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
         }
 
         SettingsTab::Spectrum => {
+            ui.strong("Spectrum");
             ui.horizontal(|ui| {
-                ui.label("Spectrum");
                 ui.label("Low:");
                 ui.add_enabled_ui(!rx.db_low_auto, |ui| {
                     let mut low = rx.db_low;
@@ -21720,6 +21799,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             });
 
             ui.separator();
+            ui.strong("Waterfall");
             if ui
                 .checkbox(&mut rx.waterfall_enabled, "Enable Waterfall")
                 .on_hover_text(
@@ -21741,7 +21821,6 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Waterfall");
                 let mut wlow = rx.waterfall_db_low;
                 ui.label("Low:");
                 let changed = ui
@@ -21783,6 +21862,7 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
         SettingsTab::Equalizer => {
             // No RX/TX selector here -- extra receiver windows never
             // transmit, see render_equalizer_panel's doc comment.
+            ui.strong("Equalizer");
             let mut eq = rx.spectrum.eq();
             if render_equalizer_panel(ui, &mut rx.slider_scroll_accum, "RX", &mut eq) {
                 rx.spectrum.set_eq(eq);
