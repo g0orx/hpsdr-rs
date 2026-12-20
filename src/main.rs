@@ -23,6 +23,7 @@ mod debug_log;
 mod discovery;
 mod datv;
 mod discovery_ui;
+mod freq_cal;
 mod dvbs2;
 mod iq_recorder;
 mod midi;
@@ -3814,6 +3815,118 @@ struct FrequencyEntry {
     digits: String,
 }
 
+/// Frequency calibration (see freq_cal.rs): the known signal's frequency
+/// to start with -- WWV/WWVH on 10 MHz, as Thetis's -- and the most a
+/// correction may be, ppm (a measurement further out than that found
+/// something else).
+const FREQ_CAL_DEFAULT_KNOWN_HZ: f64 = 10_000_000.0;
+const FREQ_CAL_MAX_PPM: f64 = 200.0;
+
+/// A frequency calibration measurement in progress: what it was started
+/// with, and, once the IQ is in, the thread finding the signal in it.
+struct FreqCalRun {
+    /// The receiver's centre as sent to the radio before correction
+    /// (RadioSession::frequency_hz), Hz.
+    centre_hz: u32,
+    /// The known signal's frequency on the radio's side (without a
+    /// transverter's offset), Hz.
+    known_hz: f64,
+    /// radio::freq_correction() while measuring.
+    factor: f64,
+    rate: f64,
+    worker: Option<std::thread::JoinHandle<Result<freq_cal::Peak, String>>>,
+}
+
+/// Starts a frequency calibration measurement on the main receiver, or
+/// says why it can't.
+fn start_freq_cal(connected: &mut ConnectedState) {
+    let centre_hz = connected.session.frequency_hz.load(Ordering::Relaxed);
+    let rf_offset = connected.session.rx_rf_offset_hz.load(Ordering::Relaxed) as f64;
+    let known_hz = connected.freq_cal_known_hz - rf_offset;
+    let rate = connected.session.sample_rate.load(Ordering::Relaxed) as f64;
+    let expected = known_hz - centre_hz as f64;
+    if connected.session.mox_active() {
+        connected.freq_cal_status = "Can't measure while transmitting.".into();
+        return;
+    }
+    if expected.abs() > rate / 2.0 - freq_cal::SEARCH_HZ - rate / 50.0 {
+        connected.freq_cal_status = format!(
+            "{:.6} MHz isn't on the spectrum: tune near it first.",
+            connected.freq_cal_known_hz / 1e6
+        );
+        return;
+    }
+    let mut cap = connected.spectrum.iq_capture.lock().unwrap();
+    *cap = freq_cal::IqCapture {
+        // A quarter of a second to settle first.
+        skip: (rate / 4.0) as usize,
+        wanted: freq_cal::capture_len(rate),
+        samples: Vec::new(),
+    };
+    drop(cap);
+    connected.freq_cal_run = Some(FreqCalRun { centre_hz, known_hz, factor: radio::freq_correction(), rate, worker: None });
+    connected.freq_cal_status = "Measuring...".into();
+}
+
+/// Moves a frequency calibration measurement on, once a frame; when it
+/// finishes, sets the correction (radio::set_freq_correction) and saves
+/// it.
+fn poll_freq_cal(connected: &mut ConnectedState, ctx: &egui::Context) {
+    let Some(run) = connected.freq_cal_run.as_mut() else {
+        return;
+    };
+    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    if run.worker.is_none() {
+        if connected.session.mox_active()
+            || connected.session.frequency_hz.load(Ordering::Relaxed) != run.centre_hz
+            || radio::freq_correction() != run.factor
+        {
+            connected.freq_cal_run = None;
+            connected.spectrum.iq_capture.lock().unwrap().wanted = 0;
+            connected.freq_cal_status =
+                "Stopped: the receiver was retuned, or transmitted, while measuring.".into();
+            return;
+        }
+        let mut cap = connected.spectrum.iq_capture.lock().unwrap();
+        if cap.done() {
+            let samples = std::mem::take(&mut cap.samples);
+            cap.wanted = 0;
+            let (rate, expected) = (run.rate, run.known_hz - run.centre_hz as f64);
+            run.worker = Some(std::thread::spawn(move || freq_cal::find_peak(&samples, rate, expected)));
+        }
+        return;
+    }
+    if !run.worker.as_ref().is_some_and(|w| w.is_finished()) {
+        return;
+    }
+    let run = connected.freq_cal_run.take().unwrap();
+    let expected = run.known_hz - run.centre_hz as f64;
+    connected.freq_cal_status = match run.worker.unwrap().join() {
+        Ok(Ok(peak)) => {
+            let factor = freq_cal::new_factor(run.factor, run.centre_hz as f64, run.known_hz, peak.offset_hz);
+            if freq_cal::ppm(factor).abs() > FREQ_CAL_MAX_PPM {
+                format!(
+                    "Found a signal {:+.1} Hz from where it should be: more than {FREQ_CAL_MAX_PPM:.0} ppm out, so \
+                     it can't be the one. Nothing changed.",
+                    peak.offset_hz - expected
+                )
+            } else {
+                radio::set_freq_correction(factor);
+                connected.settings_dirty.store(true, Ordering::Relaxed);
+                format!(
+                    "The signal was {:+.2} Hz from where it should be ({:.0} dB above the noise). Correction \
+                     factor set to {factor:.9} ({:+.3} ppm).",
+                    peak.offset_hz - expected,
+                    peak.snr_db,
+                    freq_cal::ppm(factor)
+                )
+            }
+        }
+        Ok(Err(why)) => format!("Not measured: {why}. Nothing changed."),
+        Err(_) => "Not measured: the measurement failed. Nothing changed.".into(),
+    };
+}
+
 struct ConnectedState {
     device: Device,
     /// The local network interface (e.g. "eth0") `device.my_address`
@@ -4370,6 +4483,12 @@ struct ConnectedState {
     /// VOX's unkey guard, ms (Settings -> TX): see tx::VoxDetector.
     /// Saved with the radio.
     vox_guard_ms: u32,
+    /// Frequency calibration (Settings -> RX; see freq_cal.rs): the known
+    /// signal's frequency, Hz as shown on the dial; the measurement in
+    /// progress, if any; and what the last one found.
+    freq_cal_known_hz: f64,
+    freq_cal_run: Option<FreqCalRun>,
+    freq_cal_status: String,
     /// Cached UI copy of session.tci_tx_gain -- see that field's doc
     /// comment (radio.rs) for what it does. Written through to the
     /// live Arc<Mutex<f32>> on change, same "cache here, write-through"
@@ -5662,6 +5781,11 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
             session.mic_ptt_on_tip.store(cfg.mic_ptt_on_tip.unwrap_or(false), Ordering::Relaxed);
             radio::MIC_BOOST.store(cfg.mic_boost.unwrap_or(false), Ordering::Relaxed);
             radio::HL2_ATU_TUNE.store(cfg.hl2_atu_tune.unwrap_or(false), Ordering::Relaxed);
+            radio::set_freq_correction(
+                cfg.freq_correction
+                    .filter(|f| f.is_finite() && freq_cal::ppm(*f).abs() <= FREQ_CAL_MAX_PPM)
+                    .unwrap_or(1.0),
+            );
             radio::MIC_XLR.store(cfg.mic_xlr.unwrap_or(false), Ordering::Relaxed);
             radio::RADIO_AUDIO_SWAP.store(
                 cfg.radio_audio_swap.unwrap_or_else(|| radio::default_radio_audio_swap(device.board, device.protocol)),
@@ -6415,6 +6539,12 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 antivox_enabled: cfg.antivox_enabled.unwrap_or(false),
                 antivox_gain_db,
                 vox_guard_ms,
+                freq_cal_known_hz: cfg
+                    .freq_cal_known_hz
+                    .filter(|f| f.is_finite() && *f > 0.0)
+                    .unwrap_or(FREQ_CAL_DEFAULT_KNOWN_HZ),
+                freq_cal_run: None,
+                freq_cal_status: String::new(),
                 tci_tx_gain,
                 ps_enabled,
                 ps_oneshot: false,
@@ -6775,6 +6905,7 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
         connected.radio_ptt_mox = false;
     }
     connected.radio_ptt_was = radio_keyed;
+    poll_freq_cal(connected, ctx);
     // VOX (see tx::VoxDetector): keys and unkeys MOX as the radio's PTT
     // input does, and likewise only unkeys what it keyed, so it can't
     // end a MOX from the button, spacebar, Tune or CAT/TCI. Not while
@@ -13766,6 +13897,91 @@ impl eframe::App for HpsdrApp {
                                         }
                                     });
 
+                                    // Frequency calibration, as Thetis's:
+                                    // see radio::FREQ_CORRECTION and
+                                    // freq_cal.rs.
+                                    if radio::has_freq_correction(connected.device.board) {
+                                        ui.separator();
+                                        ui.label(egui::RichText::new("Frequency calibration").strong());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label("Correction factor:");
+                                            let mut factor = radio::freq_correction();
+                                            let resp = ui
+                                                .add(
+                                                    egui::DragValue::new(&mut factor)
+                                                        .speed(1e-8)
+                                                        .range(
+                                                            1.0 - FREQ_CAL_MAX_PPM * 1e-6..=1.0 + FREQ_CAL_MAX_PPM * 1e-6,
+                                                        )
+                                                        .fixed_decimals(9),
+                                                )
+                                                .on_hover_text(
+                                                    "Every frequency sent to the radio, receive and transmit, is \
+                                                     multiplied by this, to make up for the radio's clock being \
+                                                     off. 1.000000000 is no correction. Calibrate sets it; you \
+                                                     can also type it in.",
+                                                );
+                                            if resp.changed() {
+                                                radio::set_freq_correction(factor);
+                                                settings_changed = true;
+                                            }
+                                            ui.label(format!("({:+.3} ppm)", freq_cal::ppm(radio::freq_correction())));
+                                            if ui
+                                                .add_enabled(
+                                                    radio::freq_correction() != 1.0,
+                                                    egui::Button::new("Reset"),
+                                                )
+                                                .on_hover_text("No correction (1.000000000).")
+                                                .clicked()
+                                            {
+                                                radio::set_freq_correction(1.0);
+                                                connected.freq_cal_status.clear();
+                                                settings_changed = true;
+                                            }
+                                        });
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label("Known signal:");
+                                            let mut mhz = connected.freq_cal_known_hz / 1e6;
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut mhz)
+                                                        .speed(0.001)
+                                                        .range(0.01..=10_000.0)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" MHz"),
+                                                )
+                                                .on_hover_text(
+                                                    "The frequency of a signal you know is exact: a time-signal \
+                                                     station such as WWV on 10 MHz, or a carrier from a \
+                                                     GPS-locked signal generator.",
+                                                )
+                                                .changed()
+                                            {
+                                                connected.freq_cal_known_hz = (mhz * 1e6).round();
+                                                settings_changed = true;
+                                            }
+                                            let running = connected.freq_cal_run.is_some();
+                                            if ui
+                                                .add_enabled(!running, egui::Button::new("Calibrate"))
+                                                .on_hover_text(
+                                                    "Measures where the known signal really is and sets the \
+                                                     correction factor from it. Tune so that the signal is on \
+                                                     the spectrum, within a few kHz of where it should be, then \
+                                                     click; it takes a second or two. The receiver isn't retuned.",
+                                                )
+                                                .clicked()
+                                            {
+                                                start_freq_cal(connected);
+                                            }
+                                            if running {
+                                                ui.spinner();
+                                            }
+                                        });
+                                        if !connected.freq_cal_status.is_empty() {
+                                            ui.label(connected.freq_cal_status.as_str());
+                                        }
+                                    }
+
                                     ui.separator();
                                     ui.horizontal(|ui| {
                                         let mut nb_threshold = connected.spectrum.nb_threshold();
@@ -16732,6 +16948,8 @@ impl eframe::App for HpsdrApp {
                         ),
                         mic_boost: Some(radio::MIC_BOOST.load(std::sync::atomic::Ordering::Relaxed)),
                         hl2_atu_tune: Some(radio::HL2_ATU_TUNE.load(std::sync::atomic::Ordering::Relaxed)),
+                        freq_correction: Some(radio::freq_correction()),
+                        freq_cal_known_hz: Some(connected.freq_cal_known_hz),
                         mic_xlr: Some(radio::MIC_XLR.load(std::sync::atomic::Ordering::Relaxed)),
                         radio_audio_swap: Some(radio::RADIO_AUDIO_SWAP.load(std::sync::atomic::Ordering::Relaxed)),
                         window_geometry: self.main_window_geometry,

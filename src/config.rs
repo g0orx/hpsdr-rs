@@ -561,6 +561,13 @@ pub struct Config {
     /// off.
     #[serde(default)]
     pub hl2_atu_tune: Option<bool>,
+    /// Frequency calibration's correction factor -- see
+    /// radio::FREQ_CORRECTION (Settings -> RX). Missing means 1.0, none.
+    #[serde(default)]
+    pub freq_correction: Option<f64>,
+    /// The known signal's frequency last used to measure it, Hz.
+    #[serde(default)]
+    pub freq_cal_known_hz: Option<f64>,
     /// See radio::MIC_XLR (Settings -> TX, G2 only). Missing means the
     /// 3.5 mm jack.
     #[serde(default)]
