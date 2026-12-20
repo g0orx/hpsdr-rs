@@ -65,3 +65,7 @@ To set it from a signal whose frequency you know, WWV on 10 MHz for example or a
 ## Linux
 
 - **Older Intel graphics**: on Ivy Bridge, Bay Trail and Haswell graphics (3rd and 4th generation Core, about 2012-2014), hpsdr-rs now draws with OpenGL by itself. Their Linux Vulkan driver is incomplete (it says so: "MESA-INTEL: warning: Haswell Vulkan support is incomplete"), and hpsdr-rs could stop there without opening its window. If you set `WGPU_BACKEND=gl` to get round this, it's no longer needed; `WGPU_BACKEND=vulkan` still tries Vulkan.
+
+## Manual
+
+- **New Settings screenshots**: every Settings tab's screenshot in the [manual](https://github.com/g0orx/hpsdr-rs/blob/master/docs/manual/README.md) has been taken again, on an ANAN-8000DLE, so they show the new group titles, the Audio tab gone and the newer settings. TX is shown in two parts, as it's too long for one, and the Controller and Firmware tabs have screenshots for the first time. The PureSignal chapter's screenshot while transmitting is new too.

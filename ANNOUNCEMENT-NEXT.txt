@@ -72,6 +72,11 @@ Linux
   now draws with OpenGL by itself: their Vulkan driver is incomplete,
   and hpsdr-rs could stop at start without opening its window.
 
+Manual
+- Every Settings screenshot has been taken again, showing the new
+  group titles and the current settings, with the Controller and
+  Firmware tabs added.
+
 Download (Linux, Raspberry Pi, Windows and macOS):
   https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
 Full release notes are on the same page.
