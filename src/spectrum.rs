@@ -3135,6 +3135,15 @@ impl SpectrumHandle {
         }
     }
 
+    /// Empties the waterfall, leaving the spectrum trace and meter as
+    /// they are -- on a band change, where the old band's rows would be
+    /// coloured with the new band's levels.
+    pub fn clear_waterfall(&self) {
+        let mut d = self.display.lock().unwrap();
+        d.waterfall_rows.clear();
+        d.waterfall_revision = d.waterfall_revision.wrapping_add(1);
+    }
+
     pub fn mode(&self) -> Mode {
         self.demod_params.lock().unwrap().mode
     }

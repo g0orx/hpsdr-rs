@@ -3656,6 +3656,8 @@ struct ExtraReceiver {
     waterfall_auto: bool,
     waterfall_auto_span_db: f32,
     waterfall_auto_tracker: WaterfallAutoTracker,
+    /// See WaterfallBandWatch.
+    waterfall_band_watch: WaterfallBandWatch,
     waterfall_palette: Palette,
     /// See ConnectedState::spectrum_waterfall_ratio's doc comment --
     /// same thing, per extra receiver instead of shared.
@@ -4098,6 +4100,8 @@ struct ConnectedState {
     waterfall_auto: bool,
     waterfall_auto_span_db: f32,
     waterfall_auto_tracker: WaterfallAutoTracker,
+    /// See WaterfallBandWatch.
+    waterfall_band_watch: WaterfallBandWatch,
     /// Settings -> Display's (Spectrum rate, Waterfall rate), frames a
     /// second, as handed to spectrum::set_display_rates.
     display_rates: (u32, u32),
@@ -6410,6 +6414,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 waterfall_auto: cfg.waterfall_auto.unwrap_or(cfg.waterfall_db_low.is_none()),
                 waterfall_auto_span_db: cfg.waterfall_auto_span_db.unwrap_or(WATERFALL_AUTO_SPAN_DB),
                 waterfall_auto_tracker: WaterfallAutoTracker::default(),
+                waterfall_band_watch: WaterfallBandWatch::default(),
                 display_rates: {
                     // Global to every analyzer (see spectrum::set_display_rates);
                     // set here, per radio, as it connects.
@@ -8123,6 +8128,11 @@ impl eframe::App for HpsdrApp {
                 let pan_offset_hz = (zoom_ctun_offset_hz + connected.spectrum_pan as f64 * max_pan_hz)
                     .clamp(-max_pan_hz, max_pan_hz);
 
+                // A new band: clear the waterfall -- see WaterfallBandWatch.
+                if connected.waterfall_band_watch.clear_now(current_band_memory_key(connected)) {
+                    connected.spectrum.clear_waterfall();
+                    connected.waterfall_auto_tracker = WaterfallAutoTracker::default();
+                }
                 let (spectrum_row, meter_db, waterfall_data_revision) = {
                     let d = if transmitting {
                         connected.tx_spectrum.display.lock().unwrap()
@@ -17810,6 +17820,44 @@ impl WaterfallAutoTracker {
     }
 }
 
+/// After a band change the waterfall is cleared: its rows keep their
+/// levels and are coloured with the current Low/High, so the old band's
+/// rows came out far too bright (or dark) under the new band's levels,
+/// with Auto or with each band's own saved levels. Cleared again
+/// WATERFALL_RECLEAR_AFTER later, for the old band's samples still on
+/// their way from the radio.
+const WATERFALL_RECLEAR_AFTER: Duration = Duration::from_millis(250);
+
+/// Watches the band a receiver is on, for clearing its waterfall.
+/// Runtime only.
+#[derive(Default)]
+struct WaterfallBandWatch {
+    band: Option<String>,
+    reclear_at: Option<Instant>,
+}
+
+impl WaterfallBandWatch {
+    /// `band` is the band the receiver is on now. Returns true when its
+    /// waterfall should be cleared: just after a change of band, and
+    /// once more WATERFALL_RECLEAR_AFTER later. Not on the first call.
+    fn clear_now(&mut self, band: String) -> bool {
+        let now = Instant::now();
+        if self.band.as_ref() != Some(&band) {
+            let changed = self.band.is_some();
+            self.band = Some(band);
+            if changed {
+                self.reclear_at = Some(now + WATERFALL_RECLEAR_AFTER);
+            }
+            return changed;
+        }
+        if self.reclear_at.is_some_and(|t| now >= t) {
+            self.reclear_at = None;
+            return true;
+        }
+        false
+    }
+}
+
 /// Draggable divider between the spectrum and waterfall displays.
 /// Updates `ratio` (spectrum's share of their combined height, see
 /// Config::spectrum_waterfall_ratio's doc comment) from vertical drag
@@ -20423,6 +20471,12 @@ fn render_extra_receiver_ui(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceiver>>) {
     // stays fully on-screen) and by the passband overlay drawn below.
     let passband = rx.spectrum.passband();
     let current_gain = rx.spectrum.gain();
+    // A new band: clear the waterfall -- see WaterfallBandWatch.
+    let band = band_for_frequency(rx.frequency_hz.load(Ordering::Relaxed)).map_or("Gen", |b| b.name);
+    if rx.waterfall_band_watch.clear_now(band.to_string()) {
+        rx.spectrum.clear_waterfall();
+        rx.waterfall_auto_tracker = WaterfallAutoTracker::default();
+    }
     let (spectrum_row, waterfall_data_revision, newest_waterfall_row) = {
         let d = rx.spectrum.display.lock().unwrap();
         // See the main receiver's newest_waterfall_row.
@@ -22189,6 +22243,7 @@ fn spawn_extra_receiver(
         waterfall_auto: saved.is_none_or(|s| s.waterfall_auto),
         waterfall_auto_span_db: saved.and_then(|s| s.waterfall_auto_span_db).unwrap_or(WATERFALL_AUTO_SPAN_DB),
         waterfall_auto_tracker: WaterfallAutoTracker::default(),
+        waterfall_band_watch: WaterfallBandWatch::default(),
         waterfall_palette: saved.map(|s| s.waterfall_palette).unwrap_or(Palette::Ocean),
         spectrum_waterfall_ratio: saved.map(|s| s.spectrum_waterfall_ratio).unwrap_or(150.0 / 350.0),
         waterfall_enabled: saved.map(|s| s.waterfall_enabled).unwrap_or(true),
@@ -23344,6 +23399,18 @@ mod tests {
     #[test]
     fn midi_tune_fractional_sensitivity_carries_over() {
         assert_eq!(midi_tune_run(4.0, 8, 0.25, true), vec![0, 0, 0, 1, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn waterfall_cleared_on_a_band_change() {
+        let mut w = WaterfallBandWatch::default();
+        assert!(!w.clear_now("20m".into()), "not on the first band seen");
+        assert!(!w.clear_now("20m".into()));
+        assert!(w.clear_now("40m".into()), "cleared on a change");
+        assert!(!w.clear_now("40m".into()), "not again at once");
+        std::thread::sleep(WATERFALL_RECLEAR_AFTER + Duration::from_millis(20));
+        assert!(w.clear_now("40m".into()), "once more for the old band's samples");
+        assert!(!w.clear_now("40m".into()));
     }
 
     /// Waterfall Auto follows the noise floor, not the signals: a busy
