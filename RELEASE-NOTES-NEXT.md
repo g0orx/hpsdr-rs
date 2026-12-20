@@ -52,6 +52,7 @@ For **Settings → RX → Send RX audio to radio**, which plays received audio o
 ## Display
 
 - **Fullscreen checkbox**: **Settings → Display → Fullscreen** makes the main window fill the screen, with no title bar. Before, only `--fullscreen` or **F11** did, and it was forgotten each time. It's now kept for next time on this computer, so hpsdr-rs starts fullscreen if you left it that way, e.g. on a Raspberry Pi with its 7" display, without `--fullscreen` in its menu entry. **F11** switches it too, and is remembered the same way. `--fullscreen` still starts fullscreen whatever is saved. The Settings window comes back over the main window when it goes fullscreen.
+- **Scroll wheel on Settings sliders**: turning the wheel over a slider now moves only the slider. Before, when the Settings page was long enough to have a scroll bar, the page scrolled as well, carrying the slider away from the pointer.
 
 ## Linux
 
