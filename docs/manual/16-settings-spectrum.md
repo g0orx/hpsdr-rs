@@ -98,6 +98,11 @@ transmitting, or for a second after, and turning it off leaves the
 sliders where it had them. Extra receivers have their own, in their
 Settings → Display.
 
+The waterfall is cleared when you change band, by a band button or by
+tuning, so the old band's lines aren't drawn with the new band's levels,
+with **Auto** on or off. It starts again from the new band. Extra
+receivers do the same.
+
 ## Update rates
 
 **Spectrum rate** sets how many times a second the spectrum trace is
