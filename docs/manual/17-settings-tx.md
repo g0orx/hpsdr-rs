@@ -201,9 +201,9 @@ transmitting (a program fault): after 2 seconds the radio unkeys, rather
 than staying on the air sending silence. The terminal says
 `tx: watchdog: ...` if it happens.
 
-## Local mic: Input device
+## Microphone: Input device
 
-Under Enable Transmit, after a divider: which of this computer's sound
+Under **Microphone**, after Enable Transmit: which of this computer's sound
 inputs is the local mic -- **(System Default)**, a USB microphone, or a
 virtual cable feeding TX audio from another program. See [Audio
 devices](05-settings-audio.md#tx-audio-input-device) for the details.

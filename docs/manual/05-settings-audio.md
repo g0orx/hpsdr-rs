@@ -6,7 +6,7 @@ Which real or virtual sound device local RX playback and TX capture use
 -- independent of your OS's own default device. The **Output device** is
 in Settings → [RX](15-settings-rx.md#output-device), next to Send RX
 audio to radio, and the local mic's **Input device** is in Settings →
-[TX](17-settings-tx.md#local-mic-input-device), under Enable Transmit.
+[TX](17-settings-tx.md#microphone-input-device), under Enable Transmit.
 (Before vX.Y.Z both were in an Audio tab of their own.) This is the same
 `cpal`-based device list on every platform (Linux, Windows, macOS).
 
@@ -32,7 +32,7 @@ silences the radio too.
 
 ## TX audio: Input device
 
-In Settings → TX, under **Local mic**.
+In Settings → TX, under **Microphone**.
 
 Where TX audio is captured from. **(System Default)** uses your OS's
 default microphone; otherwise pick any listed input device -- for example
