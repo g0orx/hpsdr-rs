@@ -76,6 +76,8 @@ bootloader mode and trying again is always possible.
 
 ## In-application update
 
+![Settings → Firmware tab](images/09-firmware-tab.png)
+
 Reached from **Settings → Firmware tab → Firmware Update...** while
 connected to a Protocol 2 radio. No physical mode switch needed -- but this path is
 **less thoroughly verified** against real firmware than bootloader mode, so

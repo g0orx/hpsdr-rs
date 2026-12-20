@@ -19,6 +19,8 @@ control; **Restore defaults** puts them back. The setup is kept on this
 computer (the controller is wired to it), not per radio, and takes effect
 when you start a radio.
 
+![Settings → Controller with Controller 2 V2 chosen](images/25-controller-tab.png)
+
 ## What the controls do
 
 Each encoder, push button and switch can do any of the

@@ -6,6 +6,8 @@ Open **Settings...** from the main window, then the **TX** tab.
 
 ![TX settings tab](images/06-tx-tab.png)
 
+![TX settings tab, scrolled down](images/06-tx-tab-2.png)
+
 > **Transmit is unverified against your radio's actual protocol.**
 > Bench-test into a dummy load at reduced drive before ever using a real
 > antenna -- see the [top-level README](../../README.md) for what's

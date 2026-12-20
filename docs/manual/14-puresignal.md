@@ -14,7 +14,7 @@ feedback pair), Hermes-class
 boards (Hermes, Hermes II, Atlas -- and radios that report as one, such as
 the Brick2) on Protocol 2, and the receive-only USB devices.
 
-![PureSignal settings tab before enabling](images/08-puresignal-tab.png)
+![PureSignal settings tab, enabled and Running](images/08-puresignal-tab.png)
 
 ## Enabling
 
