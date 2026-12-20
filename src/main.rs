@@ -14874,7 +14874,7 @@ impl eframe::App for HpsdrApp {
                                         }
                                         ui.label("Threshold:");
                                         let mut threshold = connected.vox_threshold_db;
-                                        if ui
+                                        let resp = ui
                                             .add(
                                                 egui::Slider::new(
                                                     &mut threshold,
@@ -14887,16 +14887,22 @@ impl eframe::App for HpsdrApp {
                                                 "The Mic level (after Mic gain) that keys VOX, marked on the Mic \
                                                  level meter while VOX is on. Set it above the level of the room \
                                                  and below your speech.",
-                                            )
-                                            .changed()
-                                        {
+                                            );
+                                        let wheel = slider_wheel(
+                                            ui,
+                                            &resp,
+                                            &mut threshold,
+                                            tx::VOX_THRESHOLD_RANGE_DB.0..=tx::VOX_THRESHOLD_RANGE_DB.1,
+                                            1.0,
+                                        );
+                                        if resp.changed() || wheel {
                                             connected.vox_threshold_db = threshold;
                                             push_vox(connected);
                                             settings_changed = true;
                                         }
                                         ui.label("Hang:");
                                         let mut hang = connected.vox_hang_ms;
-                                        if ui
+                                        let resp = ui
                                             .add(
                                                 egui::Slider::new(&mut hang, tx::VOX_HANG_RANGE_MS.0..=tx::VOX_HANG_RANGE_MS.1)
                                                     .step_by(10.0)
@@ -14905,9 +14911,15 @@ impl eframe::App for HpsdrApp {
                                             .on_hover_text(
                                                 "How long VOX keeps transmitting after the level last reached the \
                                                  threshold, so it doesn't drop out between words.",
-                                            )
-                                            .changed()
-                                        {
+                                            );
+                                        let wheel = slider_wheel(
+                                            ui,
+                                            &resp,
+                                            &mut hang,
+                                            tx::VOX_HANG_RANGE_MS.0..=tx::VOX_HANG_RANGE_MS.1,
+                                            10.0,
+                                        );
+                                        if resp.changed() || wheel {
                                             connected.vox_hang_ms = hang;
                                             push_vox(connected);
                                             settings_changed = true;
@@ -14929,7 +14941,7 @@ impl eframe::App for HpsdrApp {
                                         }
                                         ui.label("Gain:");
                                         let mut gain = connected.antivox_gain_db;
-                                        if ui
+                                        let resp = ui
                                             .add_enabled(
                                                 connected.antivox_enabled,
                                                 egui::Slider::new(
@@ -14943,16 +14955,22 @@ impl eframe::App for HpsdrApp {
                                                 "How much the speakers' sound counts against the mic. Raise it if \
                                                  the receiver still keys VOX; lower it if your own voice doesn't \
                                                  key it while the receiver is loud.",
-                                            )
-                                            .changed()
-                                        {
+                                            );
+                                        let wheel = slider_wheel(
+                                            ui,
+                                            &resp,
+                                            &mut gain,
+                                            tx::ANTIVOX_GAIN_RANGE_DB.0..=tx::ANTIVOX_GAIN_RANGE_DB.1,
+                                            1.0,
+                                        );
+                                        if resp.changed() || wheel {
                                             connected.antivox_gain_db = gain;
                                             push_vox(connected);
                                             settings_changed = true;
                                         }
                                         ui.label("Unkey guard:");
                                         let mut guard = connected.vox_guard_ms;
-                                        if ui
+                                        let resp = ui
                                             .add(
                                                 egui::Slider::new(&mut guard, tx::VOX_GUARD_RANGE_MS.0..=tx::VOX_GUARD_RANGE_MS.1)
                                                     .step_by(50.0)
@@ -14963,9 +14981,15 @@ impl eframe::App for HpsdrApp {
                                                  so the radio's own relay click going back to receive doesn't \
                                                  key it again. Speech that starts within it is cut off until it \
                                                  ends.",
-                                            )
-                                            .changed()
-                                        {
+                                            );
+                                        let wheel = slider_wheel(
+                                            ui,
+                                            &resp,
+                                            &mut guard,
+                                            tx::VOX_GUARD_RANGE_MS.0..=tx::VOX_GUARD_RANGE_MS.1,
+                                            50.0,
+                                        );
+                                        if resp.changed() || wheel {
                                             connected.vox_guard_ms = guard;
                                             push_vox(connected);
                                             settings_changed = true;
@@ -18890,6 +18914,8 @@ fn scroll_slider_f64(
     let mut changed = resp.changed();
     if resp.hovered() {
         let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+        // Consumed, so the Settings page doesn't scroll too.
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         let delta = if scroll_delta.y.abs() >= scroll_delta.x.abs() {
             scroll_delta.y
         } else {
@@ -18925,6 +18951,8 @@ fn scroll_drag_value_f32(
     let mut changed = resp.changed();
     if resp.hovered() {
         let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+        // Consumed, so the Settings page doesn't scroll too.
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         let delta = if scroll_delta.y.abs() >= scroll_delta.x.abs() { scroll_delta.y } else { scroll_delta.x };
         if delta != 0.0 {
             *scroll_accum += delta;
@@ -18970,6 +18998,8 @@ fn scroll_slider_f32(
     let mut changed = resp.changed();
     if resp.hovered() {
         let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+        // Consumed, so the Settings page doesn't scroll too.
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         let delta = if scroll_delta.y.abs() >= scroll_delta.x.abs() {
             scroll_delta.y
         } else {
@@ -19182,6 +19212,8 @@ fn scroll_slider_gain_inner(
     let mut changed = resp.changed();
     if resp.hovered() {
         let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+        // Consumed, so the Settings page doesn't scroll too.
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         let delta = if scroll_delta.y.abs() >= scroll_delta.x.abs() {
             scroll_delta.y
         } else {
@@ -19249,6 +19281,8 @@ fn scroll_slider_i32(
     let mut changed = resp.changed();
     if resp.hovered() {
         let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+        // Consumed, so the Settings page doesn't scroll too.
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         let delta = if scroll_delta.y.abs() >= scroll_delta.x.abs() {
             scroll_delta.y
         } else {
@@ -19264,6 +19298,49 @@ fn scroll_slider_i32(
                 changed = true;
             }
         }
+    }
+    changed
+}
+
+/// The scroll wheel for a slider already added: while `resp` is hovered
+/// (and enabled), each notch moves `value` by `step`, as the
+/// scroll_slider_* helpers do, with the motion collected per slider in
+/// egui's memory, so a plain egui::Slider can have it without a
+/// scroll_accum of its own. REAL REPORT (2026-12-20): the VOX sliders in
+/// Settings -> TX didn't respond to the wheel. Returns true if `value`
+/// changed.
+fn slider_wheel<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: f64,
+) -> bool {
+    if !resp.hovered() || !resp.enabled() {
+        return false;
+    }
+    let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+    // Consumed, so the Settings page doesn't scroll too.
+    ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+    let delta = if scroll_delta.y.abs() >= scroll_delta.x.abs() { scroll_delta.y } else { scroll_delta.x };
+    if delta == 0.0 {
+        return false;
+    }
+    let accum_id = resp.id.with("slider_wheel");
+    let mut accum = ui.data(|d| d.get_temp::<f32>(accum_id)).unwrap_or(0.0) + delta;
+    const NOTCH: f32 = 20.0;
+    let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+    let mut v = value.to_f64();
+    let mut changed = false;
+    while accum.abs() >= NOTCH {
+        let sign = accum.signum();
+        accum -= sign * NOTCH;
+        v = (v + step * sign as f64).clamp(lo, hi);
+        changed = true;
+    }
+    ui.data_mut(|d| d.insert_temp(accum_id, accum));
+    if changed {
+        *value = T::from_f64(v);
     }
     changed
 }
