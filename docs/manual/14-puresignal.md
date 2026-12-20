@@ -119,7 +119,7 @@ per-board constant to leave alone.
      repeat from step 2 -- the exact drive level a clean calibration
      converges at is somewhat radio-dependent.
 
-![PureSignal correcting](images/08-puresignal-correcting.png)
+![PureSignal while transmitting: Feedback level 132, collecting samples to calibrate](images/08-puresignal-correcting.png)
 
 ---
 
