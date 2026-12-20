@@ -24,6 +24,12 @@ For **Settings → RX → Send RX audio to radio**, which plays received audio o
 - **Mute** now silences the audio sent to the radio too, each receiver's for its own. Before, it only silenced the PC, so with output **None (radio only)** it did nothing.
 - **Swap left and right**: radios don't all play the two channels the same way round. This starts as Thetis does: on for Protocol 2 radios other than Hermes, ANAN-10 and ANAN-100, off for the rest. If Pan comes out reversed in the radio's headphones, change it.
 
+## Frequency calibration
+
+**Settings → RX → Frequency calibration** corrects a radio whose clock is slightly off frequency, as Thetis's does. A **Correction factor** multiplies every frequency sent to the radio, for each receiver, the transmitter and PureSignal, on Protocol 1 and 2. The frequencies shown in hpsdr-rs and reported over CAT and TCI don't change. The factor is shown with its error in ppm, can be typed in, and **Reset** puts it back to 1.
+
+To set it from a signal whose frequency you know, WWV on 10 MHz for example or a GPS-locked carrier: enter it as the **Known signal**, tune so it's on the spectrum, and click **Calibrate**. Unlike Thetis, it doesn't retune the VFO, and it measures the carrier from about a second of the receiver's samples, to a fraction of a Hz, not to the nearest display bin. It changes nothing if there's no clear carrier within 2.5 kHz of the known frequency, if the result would be more than 200 ppm, or if you retune or transmit while it measures. One factor corrects every band, since the error grows with frequency. It's saved with each radio's settings, and applies to the openHPSDR radios, not the USB dongles or the Pluto.
+
 ## Hermes Lite 2
 
 - **HL2 clocks** (**Settings → RX**, Hermes Lite 2 on Protocol 1), as in Thetis for the HL2:

@@ -20,6 +20,12 @@ Audio to the radio (Send RX audio to radio)
   receiver: pan one to each ear to hear both.
 - Mute now silences the audio sent to the radio as well.
 
+Frequency calibration
+- Settings -> RX -> Frequency calibration, as in Thetis: a correction
+  factor for a radio whose clock is slightly off, applied to receive
+  and transmit. Calibrate measures a known signal (WWV on 10 MHz, for
+  example) to a fraction of a Hz, without retuning.
+
 Hermes Lite 2
 - HL2 clocks (Settings -> RX): CL1 as an external 10 MHz reference
   input, and CL2 as a clock output at a frequency you set (1-200 MHz),
