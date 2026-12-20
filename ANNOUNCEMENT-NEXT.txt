@@ -64,6 +64,8 @@ Display
   as well.
 - The waterfall is cleared when you change band, so the old band's
   lines aren't drawn too bright or dark with the new band's levels.
+- The Settings pages are tidier: every group of settings has a bold
+  title, with a line between groups.
 
 Linux
 - On older Intel graphics (Ivy Bridge, Bay Trail, Haswell), hpsdr-rs
