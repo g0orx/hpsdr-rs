@@ -2411,6 +2411,7 @@ fn run(
     tci_audio_out: Arc<Mutex<VecDeque<(f32, f32)>>>,
     waveform_out: Arc<Mutex<VecDeque<f32>>>,
     iq_out: Arc<Mutex<VecDeque<(f32, f32)>>>,
+    iq_capture: Arc<Mutex<crate::freq_cal::IqCapture>>,
     // Decoded-text output for the built-in CW decoder (see cw_decoder.rs)
     // -- fed from the same mono downmix as waveform_out below, but only
     // while params.mode is actually Cwl/Cwu AND cw_decode_enabled below
@@ -2530,6 +2531,14 @@ fn run(
                     out.pop_front();
                 }
                 out.push_back((s.i as f32 / IQ_NORM as f32, s.q as f32 / IQ_NORM as f32));
+            }
+        }
+        // Frequency calibration's capture (see freq_cal.rs), its own copy
+        // like iq_out's, only while one is asked for.
+        {
+            let mut cap = iq_capture.lock().unwrap();
+            if cap.wanted > 0 && !cap.done() {
+                cap.feed(chunk.iter().map(|s| (s.i as f32 / IQ_NORM as f32, s.q as f32 / IQ_NORM as f32)));
             }
         }
 
@@ -2886,6 +2895,8 @@ pub struct SpectrumHandle {
     /// Raw wideband IQ tap for TCI's iq_start streaming, normalized
     /// the same way this file normalizes IQ elsewhere (IQ_NORM).
     pub iq_out: Arc<Mutex<VecDeque<(f32, f32)>>>,
+    /// Frequency calibration's IQ capture (see freq_cal.rs).
+    pub iq_capture: Arc<Mutex<crate::freq_cal::IqCapture>>,
     /// Decoded text from the built-in CW decoder (see cw_decoder.rs) --
     /// only actually written to while params.mode is Cwl/Cwu AND
     /// cw_decode_enabled below is true; read via the
@@ -3005,6 +3016,7 @@ impl SpectrumHandle {
             Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_BUFFER_CAPACITY)));
         let waveform_out = Arc::new(Mutex::new(VecDeque::with_capacity(WAVEFORM_TAP_CAPACITY)));
         let iq_out = Arc::new(Mutex::new(VecDeque::with_capacity(IQ_OUT_CAPACITY)));
+        let iq_capture = Arc::new(Mutex::new(crate::freq_cal::IqCapture::default()));
         let cw_text = Arc::new(Mutex::new(String::new()));
         let cw_decode_enabled = Arc::new(AtomicBool::new(true));
         let duplex = Arc::new(AtomicBool::new(false));
@@ -3022,6 +3034,7 @@ impl SpectrumHandle {
             let tci_audio_out = Arc::clone(&tci_audio_out);
             let waveform_out = Arc::clone(&waveform_out);
             let iq_out = Arc::clone(&iq_out);
+            let iq_capture = Arc::clone(&iq_capture);
             let cw_text = Arc::clone(&cw_text);
             let cw_decode_enabled = Arc::clone(&cw_decode_enabled);
             let psk_status = Arc::clone(&psk_status);
@@ -3039,6 +3052,7 @@ impl SpectrumHandle {
                     tci_audio_out,
                     waveform_out,
                     iq_out,
+                    iq_capture,
                     cw_text,
                     cw_decode_enabled,
                     psk_status,
@@ -3060,6 +3074,7 @@ impl SpectrumHandle {
             tci_audio_out,
             waveform_out,
             iq_out,
+            iq_capture,
             cw_text,
             cw_decode_enabled,
             duplex,

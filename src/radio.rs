@@ -834,6 +834,39 @@ pub static MIC_BOOST: AtomicBool = AtomicBool::new(false);
 /// enable_hl2_atu_gateware (also off by default; piHPSDR always sets it).
 pub static HL2_ATU_TUNE: AtomicBool = AtomicBool::new(false);
 
+/// Frequency calibration, as Thetis's (Setup -> General -> Calibration,
+/// NetworkIO.FreqCorrectionFactor): every frequency sent to the radio --
+/// each receiver's and the transmitter's, P1 and P2 -- is multiplied by
+/// this factor (as f64 bits), to make up for the radio's clock being off.
+/// 1.0 is no correction. The frequencies shown, and reported over CAT and
+/// TCI, aren't changed. REAL REQUEST (2026-12-20). Set from the radio's
+/// saved settings when it's started; see freq_cal.rs for measuring it.
+pub static FREQ_CORRECTION: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000); // 1.0
+
+pub fn freq_correction() -> f64 {
+    f64::from_bits(FREQ_CORRECTION.load(Ordering::Relaxed))
+}
+
+pub fn set_freq_correction(factor: f64) {
+    FREQ_CORRECTION.store(factor.to_bits(), Ordering::Relaxed);
+}
+
+/// `hz` as it's sent to the radio, after FREQ_CORRECTION.
+fn corrected_hz(hz: u32) -> u32 {
+    let factor = freq_correction();
+    if factor == 1.0 {
+        hz
+    } else {
+        (hz as f64 * factor).round().clamp(0.0, u32::MAX as f64) as u32
+    }
+}
+
+/// Whether frequency calibration (FREQ_CORRECTION) applies to `board`:
+/// the openHPSDR radios, P1 and P2, not the USB dongles or the Pluto.
+pub fn has_freq_correction(board: Boards) -> bool {
+    !matches!(board, Boards::Rx888 | Boards::RtlSdr | Boards::MsiSdr | Boards::Pluto)
+}
+
 /// The G2's mic input (Settings -> TX): its front-panel XLR socket
 /// instead of the 3.5 mm jack. Off (3.5 mm) by default, set from the
 /// radio's saved settings when it's started. P2 TX-specific byte 50 bit
@@ -5805,8 +5838,9 @@ fn p1_build_packet(
     // where it doesn't (CW keyer, mic bias, per-band LO
     // offset/attenuation, per-receiver ADC assignment) -- flagged
     // per-command below, not silently guessed.
-    let freq = frequency_hz as i32;
-    let tx_freq = tx_frequency_hz as i32;
+    // Frequency calibration: see FREQ_CORRECTION.
+    let freq = corrected_hz(frequency_hz) as i32;
+    let tx_freq = corrected_hz(tx_frequency_hz) as i32;
     let (c0b, c1b, c2b, c3b, c4b) = match *ozy_command {
         1 => {
             // TX frequency. Still no independent split-VFO control (no
@@ -5847,7 +5881,7 @@ fn p1_build_packet(
             } else {
                 extra_frequencies_hz
                     .get(rx_index as usize - 1)
-                    .map(|f| f.load(Ordering::Relaxed) as i32)
+                    .map(|f| corrected_hz(f.load(Ordering::Relaxed)) as i32)
                     .unwrap_or(freq)
             };
             (c0, (rx_freq >> 24) as u8, (rx_freq >> 16) as u8, (rx_freq >> 8) as u8, rx_freq as u8)
@@ -7935,9 +7969,10 @@ fn push_audio_sample(buf: &Arc<Mutex<VecDeque<f32>>>, s: f32, capacity: usize) {
 // to standby if it doesn't see a C&C packet within ~1 second.
 // ---------------------------------------------------------------------
 
-/// phase_word[31:0] = 2^32 * frequency(Hz) / DSP clock frequency (Hz)
+/// phase_word[31:0] = 2^32 * frequency(Hz) / DSP clock frequency (Hz),
+/// after frequency calibration (FREQ_CORRECTION).
 fn phase_word(freq_hz: u32) -> u32 {
-    ((4294967296.0_f64 * freq_hz as f64) / P2_DSP_CLOCK_HZ) as u32
+    ((4294967296.0_f64 * freq_hz as f64 * freq_correction()) / P2_DSP_CLOCK_HZ) as u32
 }
 
 fn start_protocol2(

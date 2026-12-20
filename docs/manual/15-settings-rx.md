@@ -154,6 +154,35 @@ no good universal default to ship instead -- even piHPSDR's own reference
 implementation never settled on one for this. Persists per radio, same as
 everything else on this tab.
 
+## Frequency calibration
+
+As Thetis's (Setup → General → Calibration), for the openHPSDR radios
+(not the USB dongles or the Pluto). A radio's clock is never exactly
+right, so it's tuned a little off what the dial says: a few Hz at 10 MHz
+for a good one, more on the higher bands.
+
+- **Correction factor**: every frequency sent to the radio, the
+  receivers' and the transmitter's, is multiplied by this. 1.000000000
+  (0 ppm) is no correction; the ppm beside it says how far off it is.
+  **Calibrate** sets it, or type it in; **Reset** goes back to none. The
+  frequencies shown, and reported over CAT and TCI, aren't changed.
+- **Known signal** and **Calibrate**: set the frequency of a signal you
+  know is exact (10 MHz to start with), such as WWV, WWVH or another
+  time-signal station, or a carrier from a GPS-locked signal generator.
+  Tune so that it is on the spectrum, within a few kHz of where it should
+  be, and click **Calibrate**. hpsdr-rs records about a second of the
+  main receiver, finds the signal to a fraction of a Hz, and sets the
+  factor so that it lands where it belongs. Unlike Thetis it doesn't
+  retune the receiver. With a transverter, give the frequency as the dial
+  shows it.
+
+A measurement that finds nothing clearly above the noise within 2.5 kHz,
+or that would need more than 200 ppm, changes nothing and says why. A
+radio locked to an external 10 MHz reference (an HL2's **CL1**, for
+example) is as accurate as the reference, so leave the factor at 1
+unless it's still off. The factor and the known signal's frequency are
+saved with the radio.
+
 ## Noise blanker threshold
 
 **NB Threshold** (0-100) is shared by both blanker stages (NB and NB2,
