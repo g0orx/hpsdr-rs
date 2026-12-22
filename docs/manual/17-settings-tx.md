@@ -209,7 +209,7 @@ Under **Microphone**, after Enable Transmit: which of this computer's sound
 inputs is the local mic -- **(System Default)**, a USB microphone, or a
 virtual cable feeding TX audio from another program. See [Audio
 devices](05-settings-audio.md#tx-audio-input-device) for the details.
-(It was in an Audio tab of its own before vX.Y.Z.)
+(It was in an Audio tab of its own before v0.19.0.)
 
 ## TX audio source
 

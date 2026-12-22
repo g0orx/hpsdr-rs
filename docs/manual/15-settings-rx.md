@@ -67,7 +67,7 @@ powers up.
 Where this computer plays RX audio: **(System Default)**, any sound
 device (a virtual cable to feed a decoder, for example), or **None (radio
 only)**. See [Audio devices](05-settings-audio.md#rx-audio-output-device)
-for the details. (It was in an Audio tab of its own before vX.Y.Z.)
+for the details. (It was in an Audio tab of its own before v0.19.0.)
 
 ## Send RX audio to radio
 
