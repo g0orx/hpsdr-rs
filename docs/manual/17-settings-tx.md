@@ -185,8 +185,14 @@ filter its own edges:
 - **Low** (0 Hz up to 100 Hz below High) and **High** (500-8000 Hz) --
   the audio edges for USB and DIGU, mirrored for LSB and DIGL. A narrow
   filter high in the audio passband, e.g. 2000-2100 Hz for a digital
-  mode, is fine; raise High first to take Low above it. AM, DSB and FM use plus and
+  mode, is fine. The two stay at least 100 Hz apart: taking High down
+  past Low pushes Low down with it, and Low stops 100 Hz below High, so
+  raise High first to take Low above it. AM, DSB and FM use plus and
   minus **High**. CW always uses the RX filter.
+
+Each is a slider, in 10 Hz steps, with **-** and **+** buttons either
+side that move it 50 Hz at a time; on a touch screen the buttons are the
+easy way to set it exactly. The scroll wheel over a slider moves it 10 Hz.
 
 The TX passband drawn on the spectrum follows it. TCI clients can read
 and set it with `tx_filter_band_ex`.
