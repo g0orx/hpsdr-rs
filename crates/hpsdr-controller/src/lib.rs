@@ -42,6 +42,10 @@ pub enum ControllerKind {
     /// 4 encoders + VFO, each small one with a push button; 16 switches
     /// on an MCP23017.
     Controller2V1,
+    /// Not piHPSDR's: 2 mechanical encoders with push buttons (the right
+    /// one the VFO knob) and 5 push buttons, all on GPIO lines.
+    /// Saved by name, so its place in the list doesn't matter.
+    Controller3,
     /// 4 dual (top and bottom) encoders with push buttons + VFO; 16
     /// switches on an MCP23017.
     Controller2V2,
@@ -56,11 +60,12 @@ pub enum ControllerKind {
 }
 
 impl ControllerKind {
-    pub const ALL: [ControllerKind; 6] = [
+    pub const ALL: [ControllerKind; 7] = [
         ControllerKind::None,
         ControllerKind::Controller1,
         ControllerKind::Controller2V1,
         ControllerKind::Controller2V2,
+        ControllerKind::Controller3,
         ControllerKind::G2V1Panel,
         ControllerKind::G2UltraPanel,
     ];
@@ -71,6 +76,7 @@ impl ControllerKind {
             ControllerKind::Controller1 => "Controller 1",
             ControllerKind::Controller2V1 => "Controller 2 V1",
             ControllerKind::Controller2V2 => "Controller 2 V2",
+            ControllerKind::Controller3 => "Controller 3",
             ControllerKind::G2V1Panel => "G2 V1 front panel",
             ControllerKind::G2UltraPanel => "G2 Ultra front panel (serial)",
         }
@@ -87,6 +93,12 @@ impl ControllerKind {
             ControllerKind::G2UltraPanel => (G2_ULTRA_ENCODERS, G2_ULTRA_BUTTONS),
             _ => (MAX_ENCODERS, MAX_SWITCHES),
         }
+    }
+
+    /// Whether its VFO knob is mechanical, so debounced like the other
+    /// encoders. piHPSDR's controllers have an optical one, which mustn't be.
+    pub fn mechanical_vfo(self) -> bool {
+        self == ControllerKind::Controller3
     }
 
     /// Whether its switches are on an MCP23017 (I2C) rather than GPIO lines.
@@ -362,6 +374,35 @@ impl ControllerConfig {
                     None,                      // GPB1 SW16 Lock
                     Some(CtunToggle),          // GPB0 SW17
                 ]),
+            ),
+            // Encoder lines CLK (A) and DT (B); full-cycle (one detent a
+            // cycle) mechanical encoders.
+            ControllerKind::Controller3 => (
+                vec![
+                    // Left: GPIO 17/27, push 22.
+                    EncoderConfig { bottom: enc(true, 17, 27, Some(AfGain), false), top: NO_ENC, button: sw(true, 22, Some(BandStack)) },
+                    // Right, the VFO knob: GPIO 23/24, push 25.
+                    EncoderConfig {
+                        bottom: enc(true, 23, 24, Some(VfoTune), false),
+                        top: NO_ENC,
+                        button: sw(true, 25, Some(VfoStepSizeUp)),
+                    },
+                    EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW },
+                    EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW },
+                    EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW },
+                ],
+                {
+                    // Left to right.
+                    let mut s = vec![
+                        sw(true, 5, Some(Mox)),
+                        sw(true, 6, Some(Tune)),
+                        sw(true, 13, Some(BandDown)),
+                        sw(true, 19, Some(BandUp)),
+                        sw(true, 26, Some(ModeUp)),
+                    ];
+                    s.resize(MAX_SWITCHES, NO_SW);
+                    s
+                },
             ),
             ControllerKind::G2V1Panel => (
                 vec![
@@ -776,7 +817,7 @@ mod linux {
                     }
                     // The optical VFO encoder mustn't be debounced; 2 ms
                     // for the mechanical ones (piHPSDR).
-                    let bounce = if lines.action == Some(MidiAction::VfoTune) {
+                    let bounce = if lines.action == Some(MidiAction::VfoTune) && !cfg.kind.mechanical_vfo() {
                         Duration::ZERO
                     } else {
                         Duration::from_millis(2)
@@ -1252,5 +1293,25 @@ mod tests {
         assert_eq!(all, 0xFFFF);
         assert_eq!(i2c_switch_pin_name(0x8000), "GPB7");
         assert_eq!(i2c_switch_pin_name(0x0001), "GPA0");
+    }
+
+    /// Controller 3's lines, as wired, each used once.
+    #[test]
+    fn controller_3_lines() {
+        let cfg = ControllerConfig::defaults(ControllerKind::Controller3);
+        let e = &cfg.encoders;
+        assert_eq!((e[0].bottom.pin_a, e[0].bottom.pin_b, e[0].button.pin), (17, 27, 22));
+        assert_eq!((e[1].bottom.pin_a, e[1].bottom.pin_b, e[1].button.pin), (23, 24, 25));
+        assert_eq!(e[1].bottom.action, Some(MidiAction::VfoTune));
+        let buttons: Vec<u32> = cfg.switches.iter().filter(|s| s.enabled).map(|s| s.pin).collect();
+        assert_eq!(buttons, [5, 6, 13, 19, 26]);
+        let mut pins: Vec<u32> = e.iter().flat_map(|e| [&e.bottom, &e.top]).filter(|l| l.enabled).flat_map(|l| [l.pin_a, l.pin_b]).collect();
+        pins.extend(e.iter().filter(|e| e.button.enabled).map(|e| e.button.pin));
+        pins.extend(buttons);
+        let n = pins.len();
+        pins.sort();
+        pins.dedup();
+        assert_eq!(pins.len(), n);
+        assert!(!ControllerKind::Controller3.uses_i2c() && ControllerKind::Controller3.mechanical_vfo());
     }
 }

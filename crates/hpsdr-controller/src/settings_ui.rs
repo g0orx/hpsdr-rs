@@ -41,7 +41,7 @@ pub fn settings_ui(
             *cfg = ControllerConfig::defaults(kind);
         }
         if cfg.kind != ControllerKind::None
-            && ui.button("Restore defaults").on_hover_text("piHPSDR's lines and actions for this controller").clicked()
+            && ui.button("Restore defaults").on_hover_text("The lines and actions this controller starts with (piHPSDR's, for its controllers)").clicked()
         {
             *cfg = ControllerConfig::defaults(cfg.kind);
         }
