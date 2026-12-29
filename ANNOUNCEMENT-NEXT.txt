@@ -1,84 +1,21 @@
-Subject: hpsdr-rs v0.19.0 released
+Subject: hpsdr-rs vX.Y.Z released
 
-hpsdr-rs v0.19.0 is now available.
+hpsdr-rs vX.Y.Z is now available.
 
 Thank you to everyone who has helped test hpsdr-rs and sent feedback:
 reports, logs, recordings and requests, and checking the fixes on your
 own radios. Most of what's in this release started there.
 
-WDSP 2.2.0
-- hpsdr-rs now uses WDSP 2.2.0, Warren Pratt NR0V's latest release:
-  PureSignal calibrates about three times faster, SAM locks much
-  faster and holds through fades, narrow FM works at 48 kHz, and the
-  CFC's transmit delay drops from about 160 ms to 35 ms.
-
-Audio to the radio (Send RX audio to radio)
-- Now in stereo, so Audio Pan works in the radio's headphones, with a
-  Swap left and right setting for radios that play them the other way
-  round.
-- Extra receivers can be sent to the radio too, mixed with the main
-  receiver: pan one to each ear to hear both.
-- Mute now silences the audio sent to the radio as well.
-
-Frequency calibration
-- Settings -> RX -> Frequency calibration, as in Thetis: a correction
-  factor for a radio whose clock is slightly off, applied to receive
-  and transmit. Calibrate measures a known signal (WWV on 10 MHz, for
-  example) to a fraction of a Hz, without retuning.
-
-Hermes Lite 2
-- HL2 clocks (Settings -> RX): CL1 as an external 10 MHz reference
-  input, and CL2 as a clock output at a frequency you set (1-200 MHz),
-  as in Thetis for the HL2.
-- Tune no longer drops to nothing after about 5 seconds. Tune was
-  asking the HL2 to tune an AH-4 ATU; that is now a setting (Settings
-  -> TX, HL2 ATU Tune support), off by default.
-
 Transmit
-- VOX: a VOX button beside MOX, with its threshold drawn on the Mic
-  level meter, hang time, anti-VOX (as Thetis), and an unkey guard so
-  the radio's own relay click doesn't key it again. Off each time
-  hpsdr-rs starts.
-- A Mic level meter in the main window and Settings -> TX, while
-  receiving as well as transmitting.
-- The Audio tab is gone: the output device is now in Settings -> RX and
-  the TX input device and Mic gain in Settings -> TX.
-- Radio mic on Protocol 1: transmit audio from the radio's own mic was
-  wrong at receive rates above 48 kHz; fixed.
-- ANAN G2: the XLR mic input can be chosen in Settings -> TX (Radio
-  mic input: 3.5 mm / XLR).
+- Settings -> TX -> TX filter: Low and High are now sliders with
+  big minus and plus buttons, easy to set on a touch screen.
 
-MIDI
-- A MIDI wheel bound to VFO Tune or VFO B Tune now moves by the VFO
-  step, as the mouse wheel does, instead of a fixed 10 Hz. Its
-  Sensitivity is now steps per message.
-- VFO tuning accelerates when the wheel is turned quickly, up to 10
-  steps at a time, and slows to one step when turned slowly (Settings ->
-  MIDI, on by default).
-
-Display
-- Settings -> Display has a Fullscreen checkbox, kept for next time, so
-  hpsdr-rs can start fullscreen without --fullscreen. F11 switches it
-  too.
-- The scroll wheel over a Settings slider no longer scrolls the page
-  as well.
-- The waterfall is cleared when you change band, so the old band's
-  lines aren't drawn too bright or dark with the new band's levels.
-- The Settings pages are tidier: every group of settings has a bold
-  title, with a line between groups.
-
-Linux
-- On older Intel graphics (Ivy Bridge, Bay Trail, Haswell), hpsdr-rs
-  now draws with OpenGL by itself: their Vulkan driver is incomplete,
-  and hpsdr-rs could stop at start without opening its window.
-
-Manual
-- Every Settings screenshot has been taken again, showing the new
-  group titles and the current settings, with the Controller and
-  Firmware tabs added.
+Front-panel controllers
+- Controller 3: two encoders with push buttons and five push buttons
+  on a Raspberry Pi's GPIO lines, the right encoder the VFO knob.
 
 Download (Linux, Raspberry Pi, Windows and macOS):
-  https://github.com/g0orx/hpsdr-rs/releases/tag/v0.19.0
+  https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z
 Full release notes are on the same page.
 
 Home page: https://g0orx.github.io/hpsdr-rs/
