@@ -134,18 +134,18 @@ fn config_text(sinks: &[(String, String)], sources: &[(String, String)]) -> Stri
     text
 }
 
-/// `name` as an ALSA identifier, different for every name: a stream that's
-/// reopened after the list has changed must get the same device.
+/// `name` as an ALSA identifier, the same for the same name every time: a
+/// stream that's reopened after the list has changed must get the same
+/// device. A hash, not the name spelled out: alsa-lib's snd_device_name_hint
+/// formats "pcm.<id>" into a 128-byte buffer, and a Raspberry Pi's HDMI sink
+/// names (alsa_output.platform-107c701400.hdmi.hdmi-stereo, escaped) overflow
+/// it -- glibc aborts with "buffer overflow detected" (issue #29).
 fn pcm_name(name: &str) -> String {
-    let mut id = String::new();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in name.bytes() {
-        if b.is_ascii_alphanumeric() {
-            id.push(b as char);
-        } else {
-            id.push_str(&format!("_{b:02x}"));
-        }
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
     }
-    id
+    format!("{hash:016x}")
 }
 
 /// For inside double quotes in an ALSA config file.
@@ -166,12 +166,15 @@ mod tests {
         .unwrap();
         let sources = parse(r#"[{"name":"virtual_sink_1.monitor","description":"Monitor of \"1\" | x"}]"#).unwrap();
         let text = config_text(&sinks, &sources);
-        assert!(text.contains("pcm.hpsdr_out_virtual_5fsink_5f1 {\n\ttype pulse\n\tdevice \"virtual_sink_1\""));
+        assert!(text.contains(&format!("pcm.hpsdr_out_{} {{\n\ttype pulse\n\tdevice \"virtual_sink_1\"", pcm_name("virtual_sink_1"))));
         assert!(text.contains("description \"Virtual Audio 1\""));
         assert!(text.contains("description \"Same (a.b)\"") && text.contains("description \"Same (a_b)\""));
         assert!(text.contains("device \"virtual_sink_1.monitor\""));
         assert!(text.contains(r#"description "Monitor of \"1\" / x""#));
         assert_ne!(pcm_name("a.b"), pcm_name("a_b"));
+        // "pcm." + the id must fit alsa-lib's 128-byte buffer, with its NUL.
+        let long = "alsa_output.platform-107c701400.hdmi.hdmi-stereo.and.much.more.of.it.for.a.long.name.indeed";
+        assert!("pcm.".len() + OUTPUT_PREFIX.len() + pcm_name(long).len() < 128);
         assert_eq!(is_output("hpsdr_out_x"), Some(true));
         assert_eq!(is_output("hpsdr_in_x"), Some(false));
         assert_eq!(is_output("pulse"), None);
