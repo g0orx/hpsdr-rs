@@ -2200,27 +2200,31 @@ fn tx_filter_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool
         );
     });
     ui.add_enabled_ui(!filter.use_rx, |ui| {
-        ui.horizontal(|ui| {
-            // Up to 100 Hz below High (it stopped at 1000 Hz). REAL
-            // REQUEST (2026-12-15): a narrow digital-mode TX filter,
-            // high up in the audio passband.
-            ui.label("Low:");
-            ui.add(
-                egui::DragValue::new(&mut filter.low_hz)
-                    .range(0.0..=filter.high_hz - config::TX_FILTER_MIN_WIDTH_HZ)
-                    .speed(10.0)
-                    .suffix(" Hz"),
-            );
-            ui.label("High:");
-            ui.add(egui::DragValue::new(&mut filter.high_hz).range(500.0..=config::TX_FILTER_MAX_HIGH_HZ).speed(10.0).suffix(" Hz"));
-        });
+        // Sliders with - and + buttons, not drag boxes. REAL REPORT
+        // (2026-12-23): the two small DragValues were hard to set on a
+        // touch screen. Low goes up to 100 Hz below High (it stopped at
+        // 1000 Hz). REAL REQUEST (2026-12-15): a narrow digital-mode TX
+        // filter, high up in the audio passband.
+        tx_filter_edge_row(
+            ui,
+            "Low:",
+            &mut filter.low_hz,
+            0.0..=config::TX_FILTER_MAX_HIGH_HZ - config::TX_FILTER_MIN_WIDTH_HZ,
+        );
+        tx_filter_edge_row(ui, "High:", &mut filter.high_hz, 500.0..=config::TX_FILTER_MAX_HIGH_HZ);
         ui.weak(
             "Audio edges for USB and DIGU, mirrored for LSB and DIGL; AM, DSB and FM use +/- High. CW \
              always uses the RX filter.",
         );
     });
+    // Keep at least TX_FILTER_MIN_WIDTH_HZ between them: moving one edge
+    // into the other pushes that one along.
     filter.low_hz = filter.low_hz.round();
-    filter.high_hz = filter.high_hz.round().max(filter.low_hz + config::TX_FILTER_MIN_WIDTH_HZ);
+    filter.high_hz = filter.high_hz.round();
+    if filter.high_hz != connected.tx_filter.high_hz {
+        filter.low_hz = filter.low_hz.min(filter.high_hz - config::TX_FILTER_MIN_WIDTH_HZ).max(0.0);
+    }
+    filter.high_hz = filter.high_hz.max(filter.low_hz + config::TX_FILTER_MIN_WIDTH_HZ);
     if filter == connected.tx_filter {
         return false;
     }
@@ -2229,6 +2233,27 @@ fn tx_filter_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool
         tx.set_filter(filter.edges());
     }
     true
+}
+
+/// One TX filter edge in Settings -> TX: a "-" button, a slider (10 Hz
+/// steps, the scroll wheel too) and a "+" button, the buttons moving it
+/// by TX_FILTER_BUTTON_STEP_HZ and big enough for a finger.
+fn tx_filter_edge_row(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>) {
+    const TX_FILTER_BUTTON_STEP_HZ: f64 = 50.0;
+    let button_size = egui::vec2(36.0, 30.0);
+    ui.horizontal(|ui| {
+        ui.add_sized(egui::vec2(40.0, button_size.y), egui::Label::new(label));
+        if ui.add(egui::Button::new("-").min_size(button_size)).clicked() {
+            *value = (*value - TX_FILTER_BUTTON_STEP_HZ).clamp(*range.start(), *range.end());
+        }
+        // Room left for "+" and the slider's own value box.
+        ui.spacing_mut().slider_width = (ui.available_width() - 140.0).clamp(150.0, 400.0);
+        let resp = ui.add(egui::Slider::new(value, range.clone()).step_by(10.0).suffix(" Hz"));
+        slider_wheel(ui, &resp, value, range.clone(), 10.0);
+        if ui.add(egui::Button::new("+").min_size(button_size)).clicked() {
+            *value = (*value + TX_FILTER_BUTTON_STEP_HZ).clamp(*range.start(), *range.end());
+        }
+    });
 }
 
 /// Monitor TX Audio's level, linear 0.0-1.0 (Settings -> TX's slider and
