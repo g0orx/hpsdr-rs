@@ -164,8 +164,6 @@ pub fn settings_ui(
                 }
                 ui.label(if serial {
                     crate::G2_ULTRA_ENCODER_NAMES.get(i).copied().unwrap_or("?").to_string()
-                } else if e.bottom.action == Some(MidiAction::VfoTune) && !e.top.enabled {
-                    "VFO".to_string()
                 } else {
                     format!("Encoder {}", i + 1)
                 });

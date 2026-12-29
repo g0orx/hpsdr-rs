@@ -95,7 +95,7 @@ The lines are Broadcom GPIO numbers, as in piHPSDR, and can be changed in
 the tab: each encoder's A and B lines, each push button's line, and for the
 MCP23017 its I2C device (`/dev/i2c-1`), address (0x20) and the GPIO line its
 interrupt output is wired to (15). Inputs use the Pi's pull-ups and are
-debounced by the kernel (2 ms for encoders, none for the VFO knob, 25 ms
+debounced by the kernel (2 ms for encoders, none for the VFO knob, 50 ms
 for buttons and switches). The status line under the controller's name says
 whether it's running, on which GPIO chip, or why not.
 

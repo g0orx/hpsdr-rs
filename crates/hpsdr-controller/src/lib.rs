@@ -923,6 +923,9 @@ mod linux {
                     debounce.insert(pin, bounce);
                 }
             };
+            // Push buttons: 50 ms. 25 ms (piHPSDR) let a release bounce
+            // through as a second press on a real board.
+            let button_bounce = Duration::from_millis(50);
             for (i, e) in cfg.encoders.iter().enumerate() {
                 for (lines, id) in [(&e.bottom, ControlId::EncoderBottom(i)), (&e.top, ControlId::EncoderTop(i))] {
                     if !lines.enabled {
@@ -945,13 +948,13 @@ mod linux {
                     encoders.insert(id, EncoderState::new(lines.half_step));
                 }
                 if e.button.enabled {
-                    add(e.button.pin, LineRole::Button(ControlId::EncoderButton(i)), Duration::from_millis(25), &mut warnings);
+                    add(e.button.pin, LineRole::Button(ControlId::EncoderButton(i)), button_bounce, &mut warnings);
                 }
             }
             if !cfg.kind.uses_i2c() {
                 for (i, s) in cfg.switches.iter().enumerate() {
                     if s.enabled {
-                        add(s.pin, LineRole::Button(ControlId::Switch(i)), Duration::from_millis(25), &mut warnings);
+                        add(s.pin, LineRole::Button(ControlId::Switch(i)), button_bounce, &mut warnings);
                     }
                 }
             }
