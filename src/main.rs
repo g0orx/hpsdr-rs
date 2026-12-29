@@ -2808,7 +2808,9 @@ fn dispatch_controller_event(
         ControlId::EncoderBottom(i) => i * 3,
         ControlId::EncoderTop(i) => i * 3 + 1,
         ControlId::EncoderButton(i) => i * 3 + 2,
-        ControlId::Switch(i) => 20 + i,
+        // Clear of the encoders' numbers (a Custom controller has up to 8,
+        // 0-23; the G2 Ultra's 7 reached 20, Switch 0's old number).
+        ControlId::Switch(i) => 64 + i,
     } as u8;
     let binding = |kind, sensitivity| MidiBinding {
         event: MidiEventKind::ControlChange,
