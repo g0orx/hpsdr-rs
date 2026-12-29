@@ -2880,6 +2880,9 @@ fn dispatch_controller_event(
         ControllerEvent::Turned(_, steps) if steps != 0 && KNOB_ACTIONS.contains(&action) => {
             let Some(now) = midi_knob_value(connected, action) else { return };
             let mut value = (now as i32 + steps).clamp(0, 127);
+            if controller::trace() {
+                eprintln!("controller trace: {action:?} at {now}, {steps:+} -> {value}");
+            }
             while value != now as i32 {
                 apply_midi_binding(
                     connected,

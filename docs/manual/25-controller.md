@@ -11,10 +11,11 @@ Settings → **Controller** chooses which one is fitted:
 | **Controller 1** | 3 with push buttons, and the VFO knob | 8, on GPIO lines |
 | **Controller 2 V1** | 4 with push buttons, and the VFO knob | 16, on an MCP23017 (I2C) |
 | **Controller 2 V2** | 4 dual (top and bottom) with push buttons, and the VFO knob | 16, on an MCP23017 (I2C) |
+| **Controller 3** | 2 with push buttons, the right one the VFO knob | 5, on GPIO lines |
 | **G2 V1 front panel** | as Controller 2 V2 | 16, on an MCP23017 (I2C) |
 | **G2 Ultra front panel (serial)** | 6 dual knobs and the VFO knob | its buttons and keypad, on a serial line |
 
-Choosing one sets piHPSDR's GPIO lines for it and a default action for each
+Choosing one sets its GPIO lines (piHPSDR's, for piHPSDR's controllers) and a default action for each
 control; **Restore defaults** puts them back. The setup is kept on this
 computer (the controller is wired to it), not per radio, and takes effect
 when you start a radio.
@@ -51,6 +52,25 @@ one: its second-receiver gains, diversity gain and phase, PureSignal, Two
 Tone, Lock and its menu buttons. Controller 1's eight switches, which
 piHPSDR ties to its toolbar, start as MOX, Tune, Band down/up, Mode
 down/up, NR and NB.
+
+## Controller 3
+
+Two mechanical encoders with push buttons and five push buttons, all on
+GPIO lines:
+
+| Control | GPIO (physical pin) | Starts as |
+|---|---|---|
+| Left encoder | CLK 17 (11), DT 27 (13) | AF Gain |
+| Left encoder push | 22 (15) | Band Stack (next) |
+| Right encoder (VFO) | CLK 23 (16), DT 24 (18) | VFO Tune |
+| Right encoder push | 25 (22) | VFO Step Size + |
+| Buttons 1-5, left to right | 5 (29), 6 (31), 13 (33), 19 (35), 26 (37) | MOX, Tune, Band down, Band up, Mode up |
+
+Its VFO knob is mechanical, so unlike piHPSDR's optical ones it is
+debounced (2 ms) like the other encoders. Each detent is one step, so
+pushing the right knob for a bigger **VFO step** is the way to cover
+ground; turning it fast speeds up too. If a knob turns the wrong way,
+swap its two GPIO numbers in the tab.
 
 ## Wiring and lines
 
