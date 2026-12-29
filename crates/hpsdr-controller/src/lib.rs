@@ -716,6 +716,13 @@ impl EncoderState {
     }
 }
 
+/// HPSDR_CONTROLLER_TRACE set: log every GPIO edge and each encoder's
+/// reported steps, to see what a knob that misbehaves is sending.
+pub fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("HPSDR_CONTROLLER_TRACE").is_some())
+}
+
 /// piHPSDR's acceleration of a 100 ms step count: unchanged up to 20, then
 /// growing about quadratically (50 -> 75, 100 -> 200, 400 -> 1800), so a
 /// fast spin of the VFO knob covers ground.
@@ -1005,6 +1012,20 @@ mod linux {
             let Ok(ev) = request.read_edge_event() else { continue };
             // Pulled-up lines: falling = contact closed = 1.
             let level = if ev.kind == EdgeKind::Falling { 1 } else { 0 };
+            if trace() {
+                let role = match roles.get(&ev.offset) {
+                    Some(LineRole::EncoderA(id)) => format!("{id:?} A"),
+                    Some(LineRole::EncoderB(id)) => format!("{id:?} B"),
+                    Some(LineRole::Button(id)) => format!("{id:?}"),
+                    _ => "?".to_string(),
+                };
+                eprintln!(
+                    "controller trace: {:.3} ms GPIO {} {} ({role})",
+                    ev.timestamp_ns as f64 / 1e6,
+                    ev.offset,
+                    if level == 1 { "closed" } else { "open" }
+                );
+            }
             match roles.get(&ev.offset) {
                 Some(LineRole::EncoderA(id)) => {
                     if let Some(e) = encoders.lock().unwrap().get_mut(id) {
@@ -1050,6 +1071,9 @@ mod linux {
                 .map(|(id, e)| (*id, std::mem::take(&mut e.pos)))
                 .collect();
             for (id, steps) in turned {
+                if trace() {
+                    eprintln!("controller trace: {id:?} turned {steps:+}");
+                }
                 let _ = tx.send(ControllerEvent::Turned(id, accelerate(steps)));
             }
             if let Some(mcp) = &i2c {
