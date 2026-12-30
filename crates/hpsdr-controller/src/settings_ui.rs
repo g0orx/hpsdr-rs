@@ -212,13 +212,14 @@ pub fn settings_ui(
                             "A step on each half cycle of the A and B lines: for an encoder with two \
                              detents a cycle. Off: one step a full cycle, as most mechanical encoders.",
                         );
-                        ui.checkbox(&mut e.bottom.optical, "Optical").on_hover_text(
-                            "An optical encoder (a high-resolution VFO knob, say): not debounced. \
-                             Mechanical ones are, 2 ms.",
+                        ui.checkbox(&mut e.bottom.no_debounce, "No debounce").on_hover_text(
+                            "Its lines aren't debounced: for the VFO knob, which loses steps when \
+                             turned quickly if they are, and for an optical encoder. Off: \
+                             debounced, 2 ms.",
                         );
                         // One physical encoder: its top knob is the same kind.
                         e.top.half_step = e.bottom.half_step;
-                        e.top.optical = e.bottom.optical;
+                        e.top.no_debounce = e.bottom.no_debounce;
                     });
                 } else {
                     encoder_cell(ui, ("enc_top", i), &mut e.top);

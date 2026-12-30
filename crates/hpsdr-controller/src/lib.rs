@@ -132,11 +132,14 @@ pub struct EncoderLines {
     /// for a knob where one step is hard to hit. Before `sensitivity`.
     #[serde(default = "one_click")]
     pub clicks_per_step: u32,
-    /// Custom controller: an optical encoder, not debounced. Mechanical
-    /// ones are (2 ms). piHPSDR's controllers go by their action instead:
-    /// their VFO knob is optical, the others mechanical.
-    #[serde(default)]
-    pub optical: bool,
+    /// Custom controller: the encoder's lines aren't debounced; otherwise
+    /// they are (2 ms). The step decoder ignores contact bounce by itself,
+    /// and the Pi's debounce runs in 4 ms ticks, so a fast-turned VFO knob
+    /// lost steps when debounced (REAL REPORT). piHPSDR's controllers go
+    /// by their action instead: the VFO knob not, the others debounced.
+    /// Saved as "optical" before it was renamed.
+    #[serde(default, alias = "optical")]
+    pub no_debounce: bool,
 }
 
 fn one() -> f32 {
@@ -274,7 +277,7 @@ impl Default for ControllerConfig {
 }
 
 fn enc(enabled: bool, a: u32, b: u32, action: Option<MidiAction>, half_step: bool) -> EncoderLines {
-    EncoderLines { enabled, pin_a: a, pin_b: b, action, half_step, sensitivity: 1.0, clicks_per_step: 1, optical: false }
+    EncoderLines { enabled, pin_a: a, pin_b: b, action, half_step, sensitivity: 1.0, clicks_per_step: 1, no_debounce: false }
 }
 
 fn sw(enabled: bool, pin: u32, action: Option<MidiAction>) -> SwitchLine {
@@ -289,7 +292,7 @@ const NO_ENC: EncoderLines = EncoderLines {
     half_step: false,
     sensitivity: 1.0,
     clicks_per_step: 1,
-    optical: false,
+    no_debounce: false,
 };
 const NO_SW: SwitchLine = SwitchLine { enabled: false, pin: 0, action: None };
 
@@ -413,7 +416,7 @@ impl ControllerConfig {
                     EncoderConfig { bottom: enc(true, 17, 27, Some(AfGain), false), top: NO_ENC, button: sw(true, 22, Some(BandStack)) },
                     // Right, the VFO knob: GPIO 23/24, push 25.
                     EncoderConfig {
-                        bottom: enc(true, 23, 24, Some(VfoTune), false),
+                        bottom: EncoderLines { no_debounce: true, ..enc(true, 23, 24, Some(VfoTune), false) },
                         top: NO_ENC,
                         button: sw(true, 25, Some(VfoStepSizeUp)),
                     },
@@ -486,12 +489,20 @@ impl ControllerConfig {
     /// Reads `path` (controller.json); the default (no controller) if
     /// there's none.
     pub fn load(path: Option<&std::path::Path>) -> ControllerConfig {
-        let mut cfg = path
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<ControllerConfig>(&s).ok())
+        let text = path.and_then(|p| std::fs::read_to_string(p).ok());
+        let mut cfg = text
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<ControllerConfig>(s).ok())
             .unwrap_or_default();
         let (encoders, switches) = cfg.kind.sizes();
         if cfg.kind.is_custom() {
+            // Controller 3 went by the action: its VFO knob wasn't
+            // debounced. Keep it so (see EncoderLines::no_debounce).
+            if text.as_deref().is_some_and(|t| t.contains("\"Controller3\"")) {
+                for l in cfg.encoders.iter_mut().flat_map(|e| [&mut e.bottom, &mut e.top]) {
+                    l.no_debounce = matches!(l.action, Some(MidiAction::VfoTune) | Some(MidiAction::VfoBTune));
+                }
+            }
             // As many as are set up. A file saved as Controller 3 held 5
             // encoders and 16 switches, the unused ones off: drop those.
             cfg.encoders.retain(|e| e.bottom.enabled);
@@ -594,7 +605,7 @@ impl ControllerConfig {
     /// The parts that need the hardware set up again when they change:
     /// everything but the actions and sensitivities.
     pub fn hardware(&self) -> impl PartialEq {
-        let enc = |e: &EncoderLines| (e.enabled, e.pin_a, e.pin_b, e.half_step, e.optical);
+        let enc = |e: &EncoderLines| (e.enabled, e.pin_a, e.pin_b, e.half_step, e.no_debounce);
         (
             self.kind,
             self.encoders.iter().map(|e| (enc(&e.bottom), enc(&e.top), e.button.enabled, e.button.pin)).collect::<Vec<_>>(),
@@ -931,14 +942,14 @@ mod linux {
                     if !lines.enabled {
                         continue;
                     }
-                    // The optical VFO encoder mustn't be debounced; 2 ms
-                    // for the mechanical ones (piHPSDR).
-                    let optical = if cfg.kind.is_custom() {
-                        lines.optical
+                    // The VFO encoder mustn't be debounced; 2 ms for the
+                    // others (piHPSDR). See EncoderLines::no_debounce.
+                    let no_debounce = if cfg.kind.is_custom() {
+                        lines.no_debounce
                     } else {
                         lines.action == Some(MidiAction::VfoTune)
                     };
-                    let bounce = if optical {
+                    let bounce = if no_debounce {
                         Duration::ZERO
                     } else {
                         Duration::from_millis(2)
@@ -1447,6 +1458,7 @@ mod tests {
         assert_eq!((e[0].bottom.pin_a, e[0].bottom.pin_b, e[0].button.pin), (17, 27, 22));
         assert_eq!((e[1].bottom.pin_a, e[1].bottom.pin_b, e[1].button.pin), (23, 24, 25));
         assert_eq!(e[1].bottom.action, Some(MidiAction::VfoTune));
+        assert!(e[1].bottom.no_debounce && !e[0].bottom.no_debounce);
         let buttons: Vec<u32> = cfg.switches.iter().filter(|s| s.enabled).map(|s| s.pin).collect();
         assert_eq!(buttons, [5, 6, 13, 19, 26]);
         let mut pins: Vec<u32> = e.iter().flat_map(|e| [&e.bottom, &e.top]).filter(|l| l.enabled).flat_map(|l| [l.pin_a, l.pin_b]).collect();
@@ -1483,6 +1495,8 @@ mod tests {
     #[test]
     fn controller_3_file_loads_as_custom() {
         let mut old = ControllerConfig::defaults(ControllerKind::Custom);
+        // Controller 3 had no such setting: its VFO knob went by the action.
+        old.encoders[1].bottom.no_debounce = false;
         old.encoders.resize(MAX_ENCODERS, EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW });
         old.switches.resize(MAX_SWITCHES, NO_SW);
         let json = serde_json::to_string(&old).unwrap().replace("\"Custom\"", "\"Controller3\"");
@@ -1495,5 +1509,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(cfg.kind, ControllerKind::Custom);
         assert_eq!((cfg.encoders.len(), cfg.switches.len()), (2, 5));
+        assert!(cfg.encoders[1].bottom.no_debounce && !cfg.encoders[0].bottom.no_debounce);
     }
 }

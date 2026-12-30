@@ -68,8 +68,11 @@ encoders and switches it has, which lines each is on, and what each does.
 - **Half step**: a step on each half cycle of the A and B lines, for
   encoders with two detents a cycle. Off (the default), one step a full
   cycle, as most mechanical encoders.
-- **Optical**: an optical encoder, such as a high-resolution VFO knob, is
-  not debounced. Mechanical ones are (2 ms).
+- **No debounce**: the encoder's lines aren't debounced. Tick it for the
+  VFO knob: debounced, it misses steps when turned quickly, and the VFO
+  slows down instead of speeding up. Also for an optical encoder. Off,
+  the lines are debounced (2 ms), which is fine for slower knobs such as
+  AF Gain. Encoder 2 starts with it ticked.
 - A GPIO line used by more than one input is pointed out in red under
   the switches.
 
@@ -87,7 +90,7 @@ buttons and five buttons:
 | Switches 1-5, left to right | 5 (29), 6 (31), 13 (33), 19 (35), 26 (37) | MOX, Tune, Band down, Band up, Mode up |
 
 A setup saved as **Controller 3** in an earlier test build opens as
-Custom, unchanged.
+Custom, unchanged, its VFO knob with **No debounce** ticked.
 
 ## Wiring and lines
 
