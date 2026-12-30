@@ -7538,6 +7538,15 @@ fn frame_logic(connected: &mut ConnectedState, ctx: &egui::Context) -> FrameLogi
         connected.tx_spectrum.set_zoom_pan(connected.spectrum_zoom, connected.spectrum_pan);
         (0.0, 0.0)
     };
+    // Read again: a remote client's band or frequency request earlier this
+    // frame may have retuned the radio. With the frequency from the start
+    // of the frame (and CTUN off), the check below saw the old one, outside
+    // the transverter just selected, and dropped the transverter: the dial
+    // then showed the IF (30.82 MHz for 146.82 MHz on a 116 MHz LO).
+    let freq_hz = connected
+        .session
+        .frequency_hz
+        .load(std::sync::atomic::Ordering::Relaxed);
     let dial_freq_hz = if connected.ctun { connected.ctun_frequency_hz } else { freq_hz };
     // Active transverter (if any) -- see
     // ConnectedState::active_xvtr's doc comment: EXPLICIT
