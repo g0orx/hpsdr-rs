@@ -8749,7 +8749,7 @@ impl eframe::App for HpsdrApp {
                             // at the top right (REAL REPORT, 2026-12-10, an
                             // 800-wide screen). Their width is last frame's.
                             if !compact {
-                                let width_id = egui::Id::new("station_buttons_width");
+                                let width_id = egui::Id::unique("station_buttons_width");
                                 let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(0.0);
                                 if ui.cursor().left() + 12.0 + width <= panel_right - METER_AREA_WIDTH {
                                     ui.add_space(12.0);
