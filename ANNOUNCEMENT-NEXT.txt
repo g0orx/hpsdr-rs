@@ -6,6 +6,11 @@ Thank you to everyone who has helped test hpsdr-rs and sent feedback:
 reports, logs, recordings and requests, and checking the fixes on your
 own radios. Most of what's in this release started there.
 
+Discovery
+- Discover shows a radio in red when it isn't on the PC's network
+  (a 169.254 "no DHCP" address or a different subnet), which would
+  otherwise start and get no samples.
+
 Transmit
 - Settings -> TX -> TX filter: Low and High are now sliders with
   big minus and plus buttons, easy to set on a touch screen.

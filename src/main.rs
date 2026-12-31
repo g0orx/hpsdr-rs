@@ -7990,6 +7990,9 @@ impl eframe::App for HpsdrApp {
         match &mut self.state {
             AppState::Discovering(window) => match window.show(ui) {
                 DiscoveryAction::Start(device, powered) => {
+                    if let Some((short, long)) = discovery::off_subnet_advice(&device) {
+                        eprintln!("discovery: starting a radio with {short}: {}", long.replace("\n\n", " "));
+                    }
                     let cfg = Config::load(device.mac);
                     // Move/resize the main window to wherever it was
                     // last left for THIS radio -- see
@@ -11391,14 +11394,22 @@ impl eframe::App for HpsdrApp {
                                 egui::TextStyle::Body.resolve(ui.style()),
                                 readable(ui, egui::Color32::from_rgb(255, 60, 60)),
                             );
-                            fifo_row_resp.clone().on_hover_text(
-                                "The radio was found, but none of its receive data is arriving.\n\n\
+                            // A radio discovery saw off this machine's
+                            // subnet (see Device::off_subnet) is the cause
+                            // before any firewall.
+                            let hover = match discovery::off_subnet_advice(&connected.device) {
+                                Some((_, long)) => format!(
+                                    "The radio was found, but none of its receive data is arriving.\n\n{long}"
+                                ),
+                                None => "The radio was found, but none of its receive data is arriving.\n\n\
                                  The usual cause is a firewall: on Windows, open Windows Security -> \
                                  Firewall & network protection -> Allow an app through firewall, and \
                                  tick hpsdr-rs for both Private and Public. Also check for a second \
                                  network connection on the same network (Wi-Fi as well as a cable), \
-                                 or a VPN.\n\nThe log says which of the radio's ports did answer.",
-                            );
+                                 or a VPN.\n\nThe log says which of the radio's ports did answer."
+                                    .to_string(),
+                            };
+                            fifo_row_resp.clone().on_hover_text(hover);
                         }
                         if !fifo_showing && !no_rx_data {
                             if let Some(until) = connected.stutter_warning_until {

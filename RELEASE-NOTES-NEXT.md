@@ -1,5 +1,9 @@
 **Thank you to everyone who has helped test hpsdr-rs** and sent feedback: reports, logs, recordings and requests, and checking the fixes on your own radios. Most of what's in this release started there.
 
+## Discovery
+
+- **Radio not on the PC's network**: Discover now shows a radio's Status in red, **no DHCP address** or **different subnet**, when it answers from an address the PC can't send to: a 169.254.x.x address (it didn't get one from DHCP, often a loose cable or the radio booting before the router), or a different subnet from the network interface it was found on. Discovery is broadcast, so it finds such a radio, but Start would get no samples. Hover over it for what to do; the **No data from the radio** warning gives the same advice. See the [manual](https://github.com/g0orx/hpsdr-rs/blob/master/docs/manual/01-getting-started.md).
+
 ## Transmit
 
 - **TX filter on a touch screen**: in **Settings → TX → TX filter**, **Low** and **High** are now sliders, in 10 Hz steps, with finger-sized **-** and **+** buttons either side that move them 50 Hz. Before, they were small boxes you had to drag, which was hard to set on a touch screen. The scroll wheel moves a slider 10 Hz. The two edges stay at least 100 Hz apart: taking High down past Low pushes Low down with it.
