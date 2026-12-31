@@ -545,7 +545,7 @@ impl DiscoveryWindow {
                             let off_subnet = crate::discovery::off_subnet_advice(dev);
                             let status_text = match &off_subnet {
                                 Some((short, _)) => egui::RichText::new(format!("{status_text} - {short}"))
-                                    .color(crate::readable(ui, egui::Color32::from_rgb(230, 150, 50))),
+                                    .color(crate::readable(ui, egui::Color32::from_rgb(255, 60, 60))),
                                 None => egui::RichText::new(status_text),
                             };
                             let mut resp = selectable_cell(ui, status_text, is_selected, available);

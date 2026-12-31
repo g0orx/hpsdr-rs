@@ -120,7 +120,7 @@ columns:
 | MAC | The radio's MAC address (also used as the key for its saved settings) |
 | Protocol | 1 (Metis/Ozy-style) or 2 (Hermes/Orion-style) |
 | Version | Firmware version |
-| Status | **Available** or **In Use**, with a warning in orange if the radio's address can't be reached (see below) |
+| Status | **Available** or **In Use**, with a warning in red if the radio's address can't be reached (see below) |
 
 Click anywhere on a row to select it -- the whole row highlights. Only
 **Available** radios can be selected and started; a radio already **In Use**
@@ -134,7 +134,7 @@ can usually just click **Start** -- or double-click that row.
 
 If the radio's address isn't on the same network as the interface that
 heard it, its Status says **no DHCP address** or **different subnet**,
-in orange; hover over it for details. Discovery is broadcast, so it finds
+in red; hover over it for details. Discovery is broadcast, so it finds
 the radio anyway, but the PC has no way to send to that address and the
 radio will sit at **Waiting for samples**. **No DHCP address** means
 the radio gave itself a 169.254.x.x address because nothing answered it
