@@ -120,7 +120,7 @@ columns:
 | MAC | The radio's MAC address (also used as the key for its saved settings) |
 | Protocol | 1 (Metis/Ozy-style) or 2 (Hermes/Orion-style) |
 | Version | Firmware version |
-| Status | **Available** or **In Use** |
+| Status | **Available** or **In Use**, with a warning in orange if the radio's address can't be reached (see below) |
 
 Click anywhere on a row to select it -- the whole row highlights. Only
 **Available** radios can be selected and started; a radio already **In Use**
@@ -131,6 +131,17 @@ selecting it and pressing **Start**.
 The first **Available** radio in the list is selected automatically as
 soon as results land (skipping over any radio already **In Use**), so you
 can usually just click **Start** -- or double-click that row.
+
+If the radio's address isn't on the same network as the interface that
+heard it, its Status says **no DHCP address** or **different subnet**,
+in orange; hover over it for details. Discovery is broadcast, so it finds
+the radio anyway, but the PC has no way to send to that address and the
+radio will sit at **Waiting for samples**. **No DHCP address** means
+the radio gave itself a 169.254.x.x address because nothing answered it
+at power-up: check its network cable, then power-cycle it with the router
+already running, or give it a fixed address on your network.
+**Different subnet** means the radio's fixed address is on another
+network: change the radio's address or the PC's.
 
 **Autostart**, beside **Cancel**, starts your radio without a click:
 when hpsdr-rs starts and discovery finds the radio you last started (by

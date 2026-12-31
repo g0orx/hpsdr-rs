@@ -539,7 +539,19 @@ impl DiscoveryWindow {
                                 Some(warning) => format!("Too slow ({warning})"),
                                 None => status_text.to_string(),
                             };
-                            let resp = selectable_cell(ui, status_text, is_selected, available);
+                            // Off the interface's subnet (see Device::
+                            // off_subnet): still startable, but say why it
+                            // will most likely sit waiting for samples.
+                            let off_subnet = crate::discovery::off_subnet_advice(dev);
+                            let status_text = match &off_subnet {
+                                Some((short, _)) => egui::RichText::new(format!("{status_text} - {short}"))
+                                    .color(crate::readable(ui, egui::Color32::from_rgb(230, 150, 50))),
+                                None => egui::RichText::new(status_text),
+                            };
+                            let mut resp = selectable_cell(ui, status_text, is_selected, available);
+                            if let Some((_, long)) = off_subnet {
+                                resp = resp.on_hover_text(long);
+                            }
                             row_clicked |= resp.clicked();
                             row_double_clicked |= resp.double_clicked();
 

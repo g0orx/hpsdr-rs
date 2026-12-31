@@ -131,6 +131,16 @@ pub struct Device {
     /// bootloader. Not meaningful for network-discovered boards, which
     /// have no USB link of their own to warn about.
     pub usb_link_speed_warning: Option<&'static str>,
+    /// Found by broadcast, but its address isn't on the subnet of the
+    /// interface it answered on -- typically a self-assigned 169.254.x.x
+    /// address because the radio got no answer from DHCP (a loose cable,
+    /// or the radio powered up before the router). Broadcasts reach it,
+    /// so it lists, but this machine has no route to it: Start's packets
+    /// go to the default gateway and the radio never sends any data.
+    /// REAL CASE (2026-12-22, ANAN-8000DLE at 169.254.236.232, PC on
+    /// 192.168.1.0/24): "waiting for samples", nothing else. A warning,
+    /// not a block (see discovery_ui.rs): a hand-added route still works.
+    pub off_subnet: bool,
 }
 
 impl Device {
@@ -162,6 +172,7 @@ impl Device {
             frequency_min,
             frequency_max,
             usb_link_speed_warning: None,
+            off_subnet: false,
         })
     }
 
@@ -202,6 +213,7 @@ impl Device {
             frequency_min,
             frequency_max,
             usb_link_speed_warning: None,
+            off_subnet: false,
         })
     }
 }
@@ -210,6 +222,51 @@ impl Device {
 /// gateware variant sets 00:1C:C0:A2 and only the last two bytes differ
 /// (hermeslite_core.v, variants/*/hermeslite.v), even with an alternate MAC.
 const HL2_MAC_PREFIX: [u8; 4] = [0x00, 0x1C, 0xC0, 0xA2];
+
+/// Whether `radio` is on the subnet of the local interface address `mine`
+/// with netmask `mask`. No mask known: assume it is (no warning).
+fn on_subnet(radio: IpAddr, mine: IpAddr, mask: Option<std::net::Ipv4Addr>) -> bool {
+    match (radio, mine, mask) {
+        (IpAddr::V4(radio), IpAddr::V4(mine), Some(mask)) => {
+            let m = u32::from(mask);
+            u32::from(radio) & m == u32::from(mine) & m
+        }
+        _ => true,
+    }
+}
+
+/// What to tell the user about a radio with `off_subnet` set (see that
+/// field): a short Status word for the Discover window, and the longer
+/// explanation for its hover text and the "No data" warning.
+pub fn off_subnet_advice(dev: &Device) -> Option<(&'static str, String)> {
+    if !dev.off_subnet {
+        return None;
+    }
+    let radio = dev.address.ip();
+    let mine = dev.my_address.ip();
+    let self_assigned = matches!(radio, IpAddr::V4(v4) if v4.is_link_local());
+    Some(if self_assigned {
+        (
+            "no DHCP address",
+            format!(
+                "The radio is at {radio}, an address it gave itself because it got no answer from \
+                 DHCP when it powered up, so this computer ({mine}) can't reach it and it will send \
+                 no data.\n\nCheck the radio's network cable, then power-cycle the radio with the \
+                 router already running. Or give the radio a fixed address on {mine}'s network."
+            ),
+        )
+    } else {
+        (
+            "different subnet",
+            format!(
+                "The radio is at {radio}, which is not on the same network as this computer's \
+                 address on that connection ({mine}), so this computer can't reach it and it will \
+                 send no data.\n\nGive the radio an address on {mine}'s network, or this computer \
+                 an address on the radio's."
+            ),
+        )
+    })
+}
 
 /// Board characteristics for Protocol 1 board IDs.
 /// `buf19` is only meaningful for HermesLite2, which reports its receiver
@@ -348,6 +405,7 @@ pub fn protocol1_discovery(
     devices: Arc<Mutex<Vec<Device>>>,
     socket_addr: SocketAddr,
     directed_broadcast: Option<std::net::Ipv4Addr>,
+    netmask: Option<std::net::Ipv4Addr>,
 ) {
     let socket = match open_socket(socket_addr, true) {
         Ok(s) => s,
@@ -384,7 +442,8 @@ pub fn protocol1_discovery(
     while std::time::Instant::now() < deadline {
         match socket.recv_from(&mut buf) {
             Ok((amt, src)) if amt == 60 && src.port() == DISCOVERY_PORT => {
-                if let Some(device) = Device::from_p1_reply(&buf[..amt], src, local_addr) {
+                if let Some(mut device) = Device::from_p1_reply(&buf[..amt], src, local_addr) {
+                    device.off_subnet = !on_subnet(src.ip(), local_addr.ip(), netmask);
                     push_unique(&devices, device);
                 }
             }
@@ -401,6 +460,7 @@ pub fn protocol2_discovery(
     devices: Arc<Mutex<Vec<Device>>>,
     socket_addr: SocketAddr,
     directed_broadcast: Option<std::net::Ipv4Addr>,
+    netmask: Option<std::net::Ipv4Addr>,
 ) {
     let socket = match open_socket(socket_addr, true) {
         Ok(s) => s,
@@ -435,7 +495,8 @@ pub fn protocol2_discovery(
     while std::time::Instant::now() < deadline {
         match socket.recv_from(&mut buf) {
             Ok((amt, src)) if amt == 60 && src.port() == DISCOVERY_PORT => {
-                if let Some(device) = Device::from_p2_reply(&buf[..amt], src, local_addr) {
+                if let Some(mut device) = Device::from_p2_reply(&buf[..amt], src, local_addr) {
+                    device.off_subnet = !on_subnet(src.ip(), local_addr.ip(), netmask);
                     push_unique(&devices, device);
                 }
             }
@@ -506,8 +567,8 @@ pub fn discover(devices: Arc<Mutex<Vec<Device>>>, interface_names: Arc<Mutex<Has
                     // this interface's own subnet-directed broadcast,
                     // straight from the OS (via the network-interface
                     // crate), not computed/assumed here.
-                    protocol1_discovery(Arc::clone(&devices), socket_address, v4_info.broadcast);
-                    protocol2_discovery(Arc::clone(&devices), socket_address, v4_info.broadcast);
+                    protocol1_discovery(Arc::clone(&devices), socket_address, v4_info.broadcast, v4_info.netmask);
+                    protocol2_discovery(Arc::clone(&devices), socket_address, v4_info.broadcast, v4_info.netmask);
                 } else {
                     eprintln!("discover: interface {} not bindable, skipping", itf.name);
                 }
@@ -550,6 +611,7 @@ fn discover_ozy_usb(devices: &Arc<Mutex<Vec<Device>>>) {
         frequency_min: 0,
         frequency_max: 61_440_000,
         usb_link_speed_warning: None,
+        off_subnet: false,
     });
 }
 
@@ -611,6 +673,7 @@ fn discover_rx888_usb(devices: &Arc<Mutex<Vec<Device>>>) {
         // fail clearly once they do (radio.rs's start_rx888_usb hits
         // the same check again at connect time, via rx888::initialise).
         usb_link_speed_warning: rx888::link_speed_warning(firmware_path.as_deref()),
+        off_subnet: false,
     });
 }
 
@@ -654,6 +717,7 @@ fn discover_rtlsdr_usb(devices: &Arc<Mutex<Vec<Device>>>) {
             frequency_min: 0,
             frequency_max: rtlsdr::FREQUENCY_MAX_HZ,
             usb_link_speed_warning: None,
+            off_subnet: false,
         });
     }
 }
@@ -682,6 +746,7 @@ fn discover_mirisdr_usb(devices: &Arc<Mutex<Vec<Device>>>) {
             frequency_min: 0,
             frequency_max: mirisdr::FREQUENCY_MAX_HZ,
             usb_link_speed_warning: None,
+            off_subnet: false,
         });
     }
 }
@@ -750,6 +815,7 @@ fn discover_saturn_xdma(devices: &Arc<Mutex<Vec<Device>>>) {
         frequency_min: 0,
         frequency_max: 61_440_000,
         usb_link_speed_warning: found.incompatible.then_some("FPGA firmware not supported"),
+        off_subnet: false,
     });
 }
 
@@ -777,6 +843,7 @@ pub(crate) fn pluto_device(info: &pluto::Info) -> Device {
         frequency_min: info.frequency_min_hz,
         frequency_max: info.frequency_max_hz,
         usb_link_speed_warning: None,
+        off_subnet: false,
     }
 }
 
@@ -932,5 +999,29 @@ mod tests {
         // A reply without the count keeps the board table's.
         reply[20] = 0;
         assert_eq!(Device::from_p2_reply(&reply, addr, addr).unwrap().supported_receivers, 5);
+    }
+
+    /// The real case: an ANAN-8000DLE that missed DHCP answered from
+    /// 169.254.236.232 on a 192.168.1.118/24 interface.
+    #[test]
+    fn radio_off_the_interface_subnet_is_flagged() {
+        let ip = |s: &str| -> IpAddr { s.parse().unwrap() };
+        let mask24 = Some("255.255.255.0".parse().unwrap());
+        assert!(on_subnet(ip("192.168.1.113"), ip("192.168.1.118"), mask24));
+        assert!(!on_subnet(ip("169.254.236.232"), ip("192.168.1.118"), mask24));
+        // Direct connection, both self-assigned: same /16, different /24.
+        assert!(on_subnet(ip("169.254.34.92"), ip("169.254.160.149"), Some("255.255.0.0".parse().unwrap())));
+        assert!(on_subnet(ip("10.0.0.1"), ip("192.168.1.118"), None));
+
+        let mut reply = vec![0u8; 60];
+        reply[4] = 2;
+        reply[11] = 5; // Orion2
+        let mine: SocketAddr = "192.168.1.118:40000".parse().unwrap();
+        let mut dev = Device::from_p2_reply(&reply, "169.254.236.232:1024".parse().unwrap(), mine).unwrap();
+        assert!(off_subnet_advice(&dev).is_none());
+        dev.off_subnet = true;
+        assert_eq!(off_subnet_advice(&dev).unwrap().0, "no DHCP address");
+        dev.address = "10.1.1.5:1024".parse().unwrap();
+        assert_eq!(off_subnet_advice(&dev).unwrap().0, "different subnet");
     }
 }
