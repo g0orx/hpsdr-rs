@@ -11,7 +11,7 @@ Settings → **Controller** chooses which one is fitted:
 | **Controller 1** | 3 with push buttons, and the VFO knob | 8, on GPIO lines |
 | **Controller 2 V1** | 4 with push buttons, and the VFO knob | 16, on an MCP23017 (I2C) |
 | **Controller 2 V2** | 4 dual (top and bottom) with push buttons, and the VFO knob | 16, on an MCP23017 (I2C) |
-| **Controller 3** | 2 with push buttons, the right one the VFO knob | 5, on GPIO lines |
+| **Custom (GPIO)** | as many as you wire (up to 8), single or dual, each with or without a push button | as many as you wire (up to 24), on GPIO lines |
 | **G2 V1 front panel** | as Controller 2 V2 | 16, on an MCP23017 (I2C) |
 | **G2 Ultra front panel (serial)** | 6 dual knobs and the VFO knob | its buttons and keypad, on a serial line |
 
@@ -53,24 +53,44 @@ Tone, Lock and its menu buttons. Controller 1's eight switches, which
 piHPSDR ties to its toolbar, start as MOX, Tune, Band down/up, Mode
 down/up, NR and NB.
 
-## Controller 3
+## Custom (GPIO)
 
-Two mechanical encoders with push buttons and five push buttons, all on
-GPIO lines:
+For a controller of your own, on the Pi's GPIO lines: you say how many
+encoders and switches it has, which lines each is on, and what each does.
+
+- **Encoders** and **Switches** at the top set how many there are (up to
+  8 and 24). A new one takes the next GPIO line not already used, with no
+  action; set its lines and action in the rows below. Lowering a number
+  removes the last ones.
+- Each encoder has its A and B lines and action. Tick **Top** for a dual
+  encoder (a second knob on the same shaft), and **Push button** for one
+  with a push switch; each then has its own line and action.
+- **Half step**: a step on each half cycle of the A and B lines, for
+  encoders with two detents a cycle. Off (the default), one step a full
+  cycle, as most mechanical encoders.
+- **No debounce**: the encoder's lines aren't debounced. Tick it for the
+  VFO knob: debounced, it misses steps when turned quickly, and the VFO
+  slows down instead of speeding up. Also for an optical encoder. Off,
+  the lines are debounced (2 ms), which is fine for slower knobs such as
+  AF Gain. Encoder 2 starts with it ticked.
+- A GPIO line used by more than one input is pointed out in red under
+  the switches.
+
+If a knob turns the wrong way, swap its A and B lines.
+
+It starts as G0ORX's own controller, two mechanical encoders with push
+buttons and five buttons:
 
 | Control | GPIO (physical pin) | Starts as |
 |---|---|---|
-| Left encoder | CLK 17 (11), DT 27 (13) | AF Gain |
-| Left encoder push | 22 (15) | Band Stack (next) |
-| Right encoder (VFO) | CLK 23 (16), DT 24 (18) | VFO Tune |
-| Right encoder push | 25 (22) | VFO Step Size + |
-| Buttons 1-5, left to right | 5 (29), 6 (31), 13 (33), 19 (35), 26 (37) | MOX, Tune, Band down, Band up, Mode up |
+| Encoder 1 (left) | A 17 (11), B 27 (13) | AF Gain |
+| Encoder 1 push | 22 (15) | Band Stack (next) |
+| Encoder 2 (right, VFO) | A 23 (16), B 24 (18) | VFO Tune |
+| Encoder 2 push | 25 (22) | VFO Step Size + |
+| Switches 1-5, left to right | 5 (29), 6 (31), 13 (33), 19 (35), 26 (37) | MOX, Tune, Band down, Band up, Mode up |
 
-Its VFO knob is mechanical, so unlike piHPSDR's optical ones it is
-debounced (2 ms) like the other encoders. Each detent is one step, so
-pushing the right knob for a bigger **VFO step** is the way to cover
-ground; turning it fast speeds up too. If a knob turns the wrong way,
-swap its two GPIO numbers in the tab.
+A setup saved as **Controller 3** in an earlier test build opens as
+Custom, unchanged, its VFO knob with **No debounce** ticked.
 
 ## Wiring and lines
 
@@ -78,7 +98,7 @@ The lines are Broadcom GPIO numbers, as in piHPSDR, and can be changed in
 the tab: each encoder's A and B lines, each push button's line, and for the
 MCP23017 its I2C device (`/dev/i2c-1`), address (0x20) and the GPIO line its
 interrupt output is wired to (15). Inputs use the Pi's pull-ups and are
-debounced by the kernel (2 ms for encoders, none for the VFO knob, 25 ms
+debounced by the kernel (2 ms for encoders, none for the VFO knob, 50 ms
 for buttons and switches). The status line under the controller's name says
 whether it's running, on which GPIO chip, or why not.
 

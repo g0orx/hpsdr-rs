@@ -55,6 +55,26 @@ pub fn settings_ui(
     };
     ui.colored_label(status_color, status);
 
+    // Custom: how many there are. New ones go on free GPIO lines.
+    let custom = cfg.kind.is_custom();
+    if custom {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let (mut encoders, mut switches) = (cfg.encoders.len(), cfg.switches.len());
+            ui.label("Encoders:");
+            ui.add(egui::DragValue::new(&mut encoders).range(0..=crate::MAX_CUSTOM_ENCODERS).speed(0.05));
+            ui.label("Switches:");
+            ui.add(egui::DragValue::new(&mut switches).range(0..=crate::MAX_CUSTOM_SWITCHES).speed(0.05));
+            if (encoders, switches) != (cfg.encoders.len(), cfg.switches.len()) {
+                cfg.set_custom_counts(encoders, switches);
+            }
+        });
+        ui.weak(
+            "A new encoder or switch takes the next free GPIO line; set its lines and action below. \
+             Lowering a number removes the last ones.",
+        );
+    }
+
     // An action list: none, then `choices`.
     fn action_combo(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, action: &mut Option<MidiAction>, choices: &[MidiAction]) {
         egui::ComboBox::from_id_salt(salt)
@@ -123,6 +143,7 @@ pub fn settings_ui(
         } else {
             ui.weak("Each with its A and B lines; turning one moves its action's setting, or tunes.");
         }
+        let mut used = cfg.used_pins();
         egui::Grid::new("controller_encoders").striped(true).show(ui, |ui| {
             ui.label("");
             if serial {
@@ -132,23 +153,79 @@ pub fn settings_ui(
                 ui.label("Bottom (or only)");
                 ui.label("Top");
                 ui.label("Push button");
+                if custom {
+                    ui.label("Type");
+                }
             }
             ui.end_row();
             for (i, e) in cfg.encoders.iter_mut().enumerate() {
-                if !e.bottom.enabled && !e.top.enabled && !e.button.enabled {
+                if !custom && !e.bottom.enabled && !e.top.enabled && !e.button.enabled {
                     continue;
                 }
                 ui.label(if serial {
                     crate::G2_ULTRA_ENCODER_NAMES.get(i).copied().unwrap_or("?").to_string()
-                } else if e.bottom.action == Some(MidiAction::VfoTune) && !e.top.enabled {
-                    "VFO".to_string()
                 } else {
                     format!("Encoder {}", i + 1)
                 });
                 encoder_cell(ui, ("enc_bottom", i), &mut e.bottom);
-                encoder_cell(ui, ("enc_top", i), &mut e.top);
-                if !serial {
-                    button_cell(ui, ("enc_button", i), &mut e.button, true);
+                if custom {
+                    // The top knob and push button are each optional.
+                    ui.horizontal(|ui| {
+                        let mut on = e.top.enabled;
+                        if ui.checkbox(&mut on, "").on_hover_text("A dual encoder: its top knob").changed() {
+                            if on {
+                                let a = ControllerConfig::take_free_pin(&mut used);
+                                let b = ControllerConfig::take_free_pin(&mut used);
+                                e.top = EncoderLines {
+                                    enabled: true,
+                                    pin_a: a,
+                                    pin_b: b,
+                                    action: None,
+                                    sensitivity: 1.0,
+                                    clicks_per_step: 1,
+                                    ..e.bottom
+                                };
+                            } else {
+                                e.top.enabled = false;
+                            }
+                        }
+                        if e.top.enabled {
+                            encoder_cell(ui, ("enc_top", i), &mut e.top);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let mut on = e.button.enabled;
+                        if ui.checkbox(&mut on, "").on_hover_text("The encoder has a push button").changed() {
+                            if on {
+                                e.button =
+                                    SwitchLine { enabled: true, pin: ControllerConfig::take_free_pin(&mut used), action: None };
+                            } else {
+                                e.button.enabled = false;
+                            }
+                        }
+                        if e.button.enabled {
+                            button_cell(ui, ("enc_button", i), &mut e.button, true);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut e.bottom.half_step, "Half step").on_hover_text(
+                            "A step on each half cycle of the A and B lines: for an encoder with two \
+                             detents a cycle. Off: one step a full cycle, as most mechanical encoders.",
+                        );
+                        ui.checkbox(&mut e.bottom.no_debounce, "No debounce").on_hover_text(
+                            "Its lines aren't debounced: for the VFO knob, which loses steps when \
+                             turned quickly if they are, and for an optical encoder. Off: \
+                             debounced, 2 ms.",
+                        );
+                        // One physical encoder: its top knob is the same kind.
+                        e.top.half_step = e.bottom.half_step;
+                        e.top.no_debounce = e.bottom.no_debounce;
+                    });
+                } else {
+                    encoder_cell(ui, ("enc_top", i), &mut e.top);
+                    if !serial {
+                        button_cell(ui, ("enc_button", i), &mut e.button, true);
+                    }
                 }
                 ui.end_row();
             }
@@ -182,6 +259,15 @@ pub fn settings_ui(
                 }
             }
         });
+
+        let dups = cfg.duplicate_pins();
+        if !dups.is_empty() {
+            let list: Vec<String> = dups.iter().map(u32::to_string).collect();
+            ui.colored_label(
+                readable(ui, Color32::from_rgb(220, 60, 60)),
+                format!("GPIO {} used more than once: give each input its own line.", list.join(", ")),
+            );
+        }
 
         if i2c {
             ui.add_space(8.0);

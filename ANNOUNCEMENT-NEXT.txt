@@ -11,8 +11,9 @@ Transmit
   big minus and plus buttons, easy to set on a touch screen.
 
 Front-panel controllers
-- Controller 3: two encoders with push buttons and five push buttons
-  on a Raspberry Pi's GPIO lines, the right encoder the VFO knob.
+- Custom controller: your own front panel on a Raspberry Pi's GPIO
+  lines. Set how many encoders (single or dual, with or without push
+  buttons) and switches it has, and each one's lines and action.
 
 Download (Linux, Raspberry Pi, Windows and macOS):
   https://github.com/g0orx/hpsdr-rs/releases/tag/vX.Y.Z

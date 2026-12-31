@@ -42,10 +42,14 @@ pub enum ControllerKind {
     /// 4 encoders + VFO, each small one with a push button; 16 switches
     /// on an MCP23017.
     Controller2V1,
-    /// Not piHPSDR's: 2 mechanical encoders with push buttons (the right
-    /// one the VFO knob) and 5 push buttons, all on GPIO lines.
-    /// Saved by name, so its place in the list doesn't matter.
-    Controller3,
+    /// Not piHPSDR's: as many encoders (single or dual, each with or
+    /// without a push button) and push buttons as the user sets up, all on
+    /// GPIO lines of their choosing. Starts as John G0ORX's own: 2
+    /// encoders with push buttons (the right one the VFO knob) and 5
+    /// buttons. Saved by name; it was "Controller3" before it was made
+    /// custom, which still loads.
+    #[serde(alias = "Controller3")]
+    Custom,
     /// 4 dual (top and bottom) encoders with push buttons + VFO; 16
     /// switches on an MCP23017.
     Controller2V2,
@@ -65,7 +69,7 @@ impl ControllerKind {
         ControllerKind::Controller1,
         ControllerKind::Controller2V1,
         ControllerKind::Controller2V2,
-        ControllerKind::Controller3,
+        ControllerKind::Custom,
         ControllerKind::G2V1Panel,
         ControllerKind::G2UltraPanel,
     ];
@@ -76,7 +80,7 @@ impl ControllerKind {
             ControllerKind::Controller1 => "Controller 1",
             ControllerKind::Controller2V1 => "Controller 2 V1",
             ControllerKind::Controller2V2 => "Controller 2 V2",
-            ControllerKind::Controller3 => "Controller 3",
+            ControllerKind::Custom => "Custom (GPIO)",
             ControllerKind::G2V1Panel => "G2 V1 front panel",
             ControllerKind::G2UltraPanel => "G2 Ultra front panel (serial)",
         }
@@ -87,18 +91,19 @@ impl ControllerKind {
         self == ControllerKind::G2UltraPanel
     }
 
-    /// How many encoder positions and switches its settings hold.
+    /// How many encoder positions and switches its settings hold: for
+    /// Custom, the most it may have (it holds as many as are set up).
     pub fn sizes(self) -> (usize, usize) {
         match self {
             ControllerKind::G2UltraPanel => (G2_ULTRA_ENCODERS, G2_ULTRA_BUTTONS),
+            ControllerKind::Custom => (MAX_CUSTOM_ENCODERS, MAX_CUSTOM_SWITCHES),
             _ => (MAX_ENCODERS, MAX_SWITCHES),
         }
     }
 
-    /// Whether its VFO knob is mechanical, so debounced like the other
-    /// encoders. piHPSDR's controllers have an optical one, which mustn't be.
-    pub fn mechanical_vfo(self) -> bool {
-        self == ControllerKind::Controller3
+    /// Whether the user sets how many encoders and switches it has.
+    pub fn is_custom(self) -> bool {
+        self == ControllerKind::Custom
     }
 
     /// Whether its switches are on an MCP23017 (I2C) rather than GPIO lines.
@@ -127,6 +132,14 @@ pub struct EncoderLines {
     /// for a knob where one step is hard to hit. Before `sensitivity`.
     #[serde(default = "one_click")]
     pub clicks_per_step: u32,
+    /// Custom controller: the encoder's lines aren't debounced; otherwise
+    /// they are (2 ms). The step decoder ignores contact bounce by itself,
+    /// and the Pi's debounce runs in 4 ms ticks, so a fast-turned VFO knob
+    /// lost steps when debounced (REAL REPORT). piHPSDR's controllers go
+    /// by their action instead: the VFO knob not, the others debounced.
+    /// Saved as "optical" before it was renamed.
+    #[serde(default, alias = "optical")]
+    pub no_debounce: bool,
 }
 
 fn one() -> f32 {
@@ -188,6 +201,17 @@ pub struct EncoderConfig {
 
 pub const MAX_ENCODERS: usize = 5;
 pub const MAX_SWITCHES: usize = 16;
+
+/// The most a Custom controller may have. A Pi has 26 spare GPIO lines,
+/// so these are more than will ever be wired.
+pub const MAX_CUSTOM_ENCODERS: usize = 8;
+pub const MAX_CUSTOM_SWITCHES: usize = 24;
+
+/// GPIO lines offered in turn for a Custom controller's new encoder or
+/// switch: the Raspberry Pi's, leaving I2C (2, 3) and the serial port (14,
+/// 15) until last, and never 0 and 1 (the HAT EEPROM's).
+const CUSTOM_PIN_ORDER: [u32; 26] =
+    [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 2, 3, 14, 15];
 
 /// The G2 Ultra panel: encoders 0-5 are its dual knobs (the panel's
 /// encoder numbers 1-12: odd the inner knob, here `bottom`, even the
@@ -253,15 +277,23 @@ impl Default for ControllerConfig {
 }
 
 fn enc(enabled: bool, a: u32, b: u32, action: Option<MidiAction>, half_step: bool) -> EncoderLines {
-    EncoderLines { enabled, pin_a: a, pin_b: b, action, half_step, sensitivity: 1.0, clicks_per_step: 1 }
+    EncoderLines { enabled, pin_a: a, pin_b: b, action, half_step, sensitivity: 1.0, clicks_per_step: 1, no_debounce: false }
 }
 
 fn sw(enabled: bool, pin: u32, action: Option<MidiAction>) -> SwitchLine {
     SwitchLine { enabled, pin, action }
 }
 
-const NO_ENC: EncoderLines =
-    EncoderLines { enabled: false, pin_a: 0, pin_b: 0, action: None, half_step: false, sensitivity: 1.0, clicks_per_step: 1 };
+const NO_ENC: EncoderLines = EncoderLines {
+    enabled: false,
+    pin_a: 0,
+    pin_b: 0,
+    action: None,
+    half_step: false,
+    sensitivity: 1.0,
+    clicks_per_step: 1,
+    no_debounce: false,
+};
 const NO_SW: SwitchLine = SwitchLine { enabled: false, pin: 0, action: None };
 
 impl ControllerConfig {
@@ -376,33 +408,27 @@ impl ControllerConfig {
                 ]),
             ),
             // Encoder lines CLK (A) and DT (B); full-cycle (one detent a
-            // cycle) mechanical encoders.
-            ControllerKind::Controller3 => (
+            // cycle) mechanical encoders. Only what's fitted: the user adds
+            // and removes encoders and switches.
+            ControllerKind::Custom => (
                 vec![
                     // Left: GPIO 17/27, push 22.
                     EncoderConfig { bottom: enc(true, 17, 27, Some(AfGain), false), top: NO_ENC, button: sw(true, 22, Some(BandStack)) },
                     // Right, the VFO knob: GPIO 23/24, push 25.
                     EncoderConfig {
-                        bottom: enc(true, 23, 24, Some(VfoTune), false),
+                        bottom: EncoderLines { no_debounce: true, ..enc(true, 23, 24, Some(VfoTune), false) },
                         top: NO_ENC,
                         button: sw(true, 25, Some(VfoStepSizeUp)),
                     },
-                    EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW },
-                    EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW },
-                    EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW },
                 ],
-                {
-                    // Left to right.
-                    let mut s = vec![
-                        sw(true, 5, Some(Mox)),
-                        sw(true, 6, Some(Tune)),
-                        sw(true, 13, Some(BandDown)),
-                        sw(true, 19, Some(BandUp)),
-                        sw(true, 26, Some(ModeUp)),
-                    ];
-                    s.resize(MAX_SWITCHES, NO_SW);
-                    s
-                },
+                // Left to right.
+                vec![
+                    sw(true, 5, Some(Mox)),
+                    sw(true, 6, Some(Tune)),
+                    sw(true, 13, Some(BandDown)),
+                    sw(true, 19, Some(BandUp)),
+                    sw(true, 26, Some(ModeUp)),
+                ],
             ),
             ControllerKind::G2V1Panel => (
                 vec![
@@ -463,14 +489,105 @@ impl ControllerConfig {
     /// Reads `path` (controller.json); the default (no controller) if
     /// there's none.
     pub fn load(path: Option<&std::path::Path>) -> ControllerConfig {
-        let mut cfg = path
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<ControllerConfig>(&s).ok())
+        let text = path.and_then(|p| std::fs::read_to_string(p).ok());
+        let mut cfg = text
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<ControllerConfig>(s).ok())
             .unwrap_or_default();
         let (encoders, switches) = cfg.kind.sizes();
-        cfg.encoders.resize(encoders, EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW });
-        cfg.switches.resize(switches, NO_SW);
+        if cfg.kind.is_custom() {
+            // Controller 3 went by the action: its VFO knob wasn't
+            // debounced. Keep it so (see EncoderLines::no_debounce).
+            if text.as_deref().is_some_and(|t| t.contains("\"Controller3\"")) {
+                for l in cfg.encoders.iter_mut().flat_map(|e| [&mut e.bottom, &mut e.top]) {
+                    l.no_debounce = matches!(l.action, Some(MidiAction::VfoTune) | Some(MidiAction::VfoBTune));
+                }
+            }
+            // As many as are set up. A file saved as Controller 3 held 5
+            // encoders and 16 switches, the unused ones off: drop those.
+            cfg.encoders.retain(|e| e.bottom.enabled);
+            cfg.switches.retain(|s| s.enabled);
+            cfg.encoders.truncate(encoders);
+            cfg.switches.truncate(switches);
+        } else {
+            cfg.encoders.resize(encoders, EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW });
+            cfg.switches.resize(switches, NO_SW);
+        }
         cfg
+    }
+
+    /// Every GPIO line in use: encoders, their buttons and the switches
+    /// (GPIO ones), and the MCP23017's interrupt line.
+    pub fn used_pins(&self) -> std::collections::HashSet<u32> {
+        let mut used = std::collections::HashSet::new();
+        for e in &self.encoders {
+            for l in [&e.bottom, &e.top] {
+                if l.enabled {
+                    used.insert(l.pin_a);
+                    used.insert(l.pin_b);
+                }
+            }
+            if e.button.enabled {
+                used.insert(e.button.pin);
+            }
+        }
+        if self.kind.uses_i2c() {
+            used.insert(self.i2c_irq_pin);
+        } else {
+            used.extend(self.switches.iter().filter(|s| s.enabled).map(|s| s.pin));
+        }
+        used
+    }
+
+    /// GPIO lines used by more than one input, to point out in the tab.
+    pub fn duplicate_pins(&self) -> Vec<u32> {
+        let mut seen = std::collections::HashMap::<u32, usize>::new();
+        let mut note = |p: u32| *seen.entry(p).or_default() += 1;
+        for e in &self.encoders {
+            for l in [&e.bottom, &e.top] {
+                if l.enabled {
+                    note(l.pin_a);
+                    note(l.pin_b);
+                }
+            }
+            if e.button.enabled {
+                note(e.button.pin);
+            }
+        }
+        if !self.kind.uses_i2c() {
+            for s in self.switches.iter().filter(|s| s.enabled) {
+                note(s.pin);
+            }
+        }
+        let mut dups: Vec<u32> = seen.into_iter().filter(|&(_, n)| n > 1).map(|(p, _)| p).collect();
+        dups.sort();
+        dups
+    }
+
+    /// The first GPIO line, in CUSTOM_PIN_ORDER, not in `used`; taken (added
+    /// to `used`). Any line if every one is used: the tab then shows it twice.
+    pub fn take_free_pin(used: &mut std::collections::HashSet<u32>) -> u32 {
+        let pin = CUSTOM_PIN_ORDER.iter().copied().find(|p| !used.contains(p)).unwrap_or(CUSTOM_PIN_ORDER[0]);
+        used.insert(pin);
+        pin
+    }
+
+    /// Custom: sets the number of encoders and switches, adding new ones on
+    /// free GPIO lines (a single encoder with no push button, a switch) with
+    /// no action, or removing the last ones.
+    pub fn set_custom_counts(&mut self, encoders: usize, switches: usize) {
+        let mut used = self.used_pins();
+        self.encoders.truncate(encoders.min(MAX_CUSTOM_ENCODERS));
+        while self.encoders.len() < encoders.min(MAX_CUSTOM_ENCODERS) {
+            let a = Self::take_free_pin(&mut used);
+            let b = Self::take_free_pin(&mut used);
+            self.encoders.push(EncoderConfig { bottom: enc(true, a, b, None, false), top: NO_ENC, button: NO_SW });
+        }
+        self.switches.truncate(switches.min(MAX_CUSTOM_SWITCHES));
+        while self.switches.len() < switches.min(MAX_CUSTOM_SWITCHES) {
+            let pin = Self::take_free_pin(&mut used);
+            self.switches.push(sw(true, pin, None));
+        }
     }
 
     pub fn save(&self, path: Option<&std::path::Path>) {
@@ -488,7 +605,7 @@ impl ControllerConfig {
     /// The parts that need the hardware set up again when they change:
     /// everything but the actions and sensitivities.
     pub fn hardware(&self) -> impl PartialEq {
-        let enc = |e: &EncoderLines| (e.enabled, e.pin_a, e.pin_b, e.half_step);
+        let enc = |e: &EncoderLines| (e.enabled, e.pin_a, e.pin_b, e.half_step, e.no_debounce);
         (
             self.kind,
             self.encoders.iter().map(|e| (enc(&e.bottom), enc(&e.top), e.button.enabled, e.button.pin)).collect::<Vec<_>>(),
@@ -817,14 +934,22 @@ mod linux {
                     debounce.insert(pin, bounce);
                 }
             };
+            // Push buttons: 50 ms. 25 ms (piHPSDR) let a release bounce
+            // through as a second press on a real board.
+            let button_bounce = Duration::from_millis(50);
             for (i, e) in cfg.encoders.iter().enumerate() {
                 for (lines, id) in [(&e.bottom, ControlId::EncoderBottom(i)), (&e.top, ControlId::EncoderTop(i))] {
                     if !lines.enabled {
                         continue;
                     }
-                    // The optical VFO encoder mustn't be debounced; 2 ms
-                    // for the mechanical ones (piHPSDR).
-                    let bounce = if lines.action == Some(MidiAction::VfoTune) && !cfg.kind.mechanical_vfo() {
+                    // The VFO encoder mustn't be debounced; 2 ms for the
+                    // others (piHPSDR). See EncoderLines::no_debounce.
+                    let no_debounce = if cfg.kind.is_custom() {
+                        lines.no_debounce
+                    } else {
+                        lines.action == Some(MidiAction::VfoTune)
+                    };
+                    let bounce = if no_debounce {
                         Duration::ZERO
                     } else {
                         Duration::from_millis(2)
@@ -834,13 +959,13 @@ mod linux {
                     encoders.insert(id, EncoderState::new(lines.half_step));
                 }
                 if e.button.enabled {
-                    add(e.button.pin, LineRole::Button(ControlId::EncoderButton(i)), Duration::from_millis(25), &mut warnings);
+                    add(e.button.pin, LineRole::Button(ControlId::EncoderButton(i)), button_bounce, &mut warnings);
                 }
             }
             if !cfg.kind.uses_i2c() {
                 for (i, s) in cfg.switches.iter().enumerate() {
                     if s.enabled {
-                        add(s.pin, LineRole::Button(ControlId::Switch(i)), Duration::from_millis(25), &mut warnings);
+                        add(s.pin, LineRole::Button(ControlId::Switch(i)), button_bounce, &mut warnings);
                     }
                 }
             }
@@ -1299,6 +1424,11 @@ mod tests {
         for kind in ControllerKind::ALL {
             let cfg = ControllerConfig::defaults(kind);
             let (encoders, switches) = kind.sizes();
+            if kind.is_custom() {
+                // As many as are fitted, up to the most.
+                assert!(cfg.encoders.len() <= encoders && cfg.switches.len() <= switches);
+                continue;
+            }
             assert_eq!(cfg.encoders.len(), encoders, "{kind:?}");
             assert_eq!(cfg.switches.len(), switches, "{kind:?}");
         }
@@ -1319,14 +1449,16 @@ mod tests {
         assert_eq!(i2c_switch_pin_name(0x0001), "GPA0");
     }
 
-    /// Controller 3's lines, as wired, each used once.
+    /// The Custom controller's starting lines (John's board), each used once.
     #[test]
-    fn controller_3_lines() {
-        let cfg = ControllerConfig::defaults(ControllerKind::Controller3);
+    fn custom_starting_lines() {
+        let cfg = ControllerConfig::defaults(ControllerKind::Custom);
+        assert_eq!((cfg.encoders.len(), cfg.switches.len()), (2, 5));
         let e = &cfg.encoders;
         assert_eq!((e[0].bottom.pin_a, e[0].bottom.pin_b, e[0].button.pin), (17, 27, 22));
         assert_eq!((e[1].bottom.pin_a, e[1].bottom.pin_b, e[1].button.pin), (23, 24, 25));
         assert_eq!(e[1].bottom.action, Some(MidiAction::VfoTune));
+        assert!(e[1].bottom.no_debounce && !e[0].bottom.no_debounce);
         let buttons: Vec<u32> = cfg.switches.iter().filter(|s| s.enabled).map(|s| s.pin).collect();
         assert_eq!(buttons, [5, 6, 13, 19, 26]);
         let mut pins: Vec<u32> = e.iter().flat_map(|e| [&e.bottom, &e.top]).filter(|l| l.enabled).flat_map(|l| [l.pin_a, l.pin_b]).collect();
@@ -1336,6 +1468,47 @@ mod tests {
         pins.sort();
         pins.dedup();
         assert_eq!(pins.len(), n);
-        assert!(!ControllerKind::Controller3.uses_i2c() && ControllerKind::Controller3.mechanical_vfo());
+        assert!(!ControllerKind::Custom.uses_i2c() && cfg.duplicate_pins().is_empty());
+    }
+
+    /// Adding encoders and switches takes free lines; removing drops the
+    /// last ones.
+    #[test]
+    fn custom_counts() {
+        let mut cfg = ControllerConfig::defaults(ControllerKind::Custom);
+        cfg.set_custom_counts(3, 7);
+        assert_eq!((cfg.encoders.len(), cfg.switches.len()), (3, 7));
+        // 4 is the first line not already used; then 7, 8, 9.
+        assert_eq!((cfg.encoders[2].bottom.pin_a, cfg.encoders[2].bottom.pin_b), (4, 7));
+        assert_eq!((cfg.switches[5].pin, cfg.switches[6].pin), (8, 9));
+        assert!(cfg.duplicate_pins().is_empty());
+        assert_eq!(cfg.encoders[2].bottom.action, None);
+        cfg.set_custom_counts(1, 0);
+        assert_eq!((cfg.encoders.len(), cfg.switches.len()), (1, 0));
+        assert_eq!(cfg.encoders[0].bottom.action, Some(MidiAction::AfGain));
+        cfg.switches = vec![sw(true, 17, None)];
+        assert_eq!(cfg.duplicate_pins(), [17]);
+    }
+
+    /// A file saved when it was Controller 3 (5 encoders, 16 switches, the
+    /// unused ones off) loads as Custom with only what's fitted.
+    #[test]
+    fn controller_3_file_loads_as_custom() {
+        let mut old = ControllerConfig::defaults(ControllerKind::Custom);
+        // Controller 3 had no such setting: its VFO knob went by the action.
+        old.encoders[1].bottom.no_debounce = false;
+        old.encoders.resize(MAX_ENCODERS, EncoderConfig { bottom: NO_ENC, top: NO_ENC, button: NO_SW });
+        old.switches.resize(MAX_SWITCHES, NO_SW);
+        let json = serde_json::to_string(&old).unwrap().replace("\"Custom\"", "\"Controller3\"");
+        assert!(json.contains("Controller3"));
+        let dir = std::env::temp_dir().join(format!("hpsdr-controller-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("controller.json");
+        std::fs::write(&path, json).unwrap();
+        let cfg = ControllerConfig::load(Some(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cfg.kind, ControllerKind::Custom);
+        assert_eq!((cfg.encoders.len(), cfg.switches.len()), (2, 5));
+        assert!(cfg.encoders[1].bottom.no_debounce && !cfg.encoders[0].bottom.no_debounce);
     }
 }
