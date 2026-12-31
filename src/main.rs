@@ -386,6 +386,15 @@ fn xvtr_rf_offset(xvtr: &Xvtr) -> i64 {
     xvtr.lo_offset_hz + xvtr.lo_error_hz + xvtr.lnb_correction_hz
 }
 
+/// Whether a transverter gets a band button: it has a name and its IF
+/// range fits the radio's own tunable range.
+fn xvtr_reachable(xvtr: &Xvtr, frequency_min: u64, frequency_max: u64) -> bool {
+    let offset = xvtr_rf_offset(xvtr);
+    !xvtr.name.is_empty()
+        && xvtr.frequency_min_hz as i64 - offset >= frequency_min as i64
+        && xvtr.frequency_max_hz as i64 - offset <= frequency_max as i64
+}
+
 /// Whether a configured transverter's RF range covers the QO-100 PSK
 /// beacon, i.e. the beacon monitor has something to look at.
 fn xvtr_covers_beacon(xvtr: &Xvtr) -> bool {
@@ -2200,27 +2209,31 @@ fn tx_filter_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool
         );
     });
     ui.add_enabled_ui(!filter.use_rx, |ui| {
-        ui.horizontal(|ui| {
-            // Up to 100 Hz below High (it stopped at 1000 Hz). REAL
-            // REQUEST (2026-12-15): a narrow digital-mode TX filter,
-            // high up in the audio passband.
-            ui.label("Low:");
-            ui.add(
-                egui::DragValue::new(&mut filter.low_hz)
-                    .range(0.0..=filter.high_hz - config::TX_FILTER_MIN_WIDTH_HZ)
-                    .speed(10.0)
-                    .suffix(" Hz"),
-            );
-            ui.label("High:");
-            ui.add(egui::DragValue::new(&mut filter.high_hz).range(500.0..=config::TX_FILTER_MAX_HIGH_HZ).speed(10.0).suffix(" Hz"));
-        });
+        // Sliders with - and + buttons, not drag boxes. REAL REPORT
+        // (2026-12-23): the two small DragValues were hard to set on a
+        // touch screen. Low goes up to 100 Hz below High (it stopped at
+        // 1000 Hz). REAL REQUEST (2026-12-15): a narrow digital-mode TX
+        // filter, high up in the audio passband.
+        tx_filter_edge_row(
+            ui,
+            "Low:",
+            &mut filter.low_hz,
+            0.0..=config::TX_FILTER_MAX_HIGH_HZ - config::TX_FILTER_MIN_WIDTH_HZ,
+        );
+        tx_filter_edge_row(ui, "High:", &mut filter.high_hz, 500.0..=config::TX_FILTER_MAX_HIGH_HZ);
         ui.weak(
             "Audio edges for USB and DIGU, mirrored for LSB and DIGL; AM, DSB and FM use +/- High. CW \
              always uses the RX filter.",
         );
     });
+    // Keep at least TX_FILTER_MIN_WIDTH_HZ between them: moving one edge
+    // into the other pushes that one along.
     filter.low_hz = filter.low_hz.round();
-    filter.high_hz = filter.high_hz.round().max(filter.low_hz + config::TX_FILTER_MIN_WIDTH_HZ);
+    filter.high_hz = filter.high_hz.round();
+    if filter.high_hz != connected.tx_filter.high_hz {
+        filter.low_hz = filter.low_hz.min(filter.high_hz - config::TX_FILTER_MIN_WIDTH_HZ).max(0.0);
+    }
+    filter.high_hz = filter.high_hz.max(filter.low_hz + config::TX_FILTER_MIN_WIDTH_HZ);
     if filter == connected.tx_filter {
         return false;
     }
@@ -2229,6 +2242,27 @@ fn tx_filter_settings(ui: &mut egui::Ui, connected: &mut ConnectedState) -> bool
         tx.set_filter(filter.edges());
     }
     true
+}
+
+/// One TX filter edge in Settings -> TX: a "-" button, a slider (10 Hz
+/// steps, the scroll wheel too) and a "+" button, the buttons moving it
+/// by TX_FILTER_BUTTON_STEP_HZ and big enough for a finger.
+fn tx_filter_edge_row(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>) {
+    const TX_FILTER_BUTTON_STEP_HZ: f64 = 50.0;
+    let button_size = egui::vec2(36.0, 30.0);
+    ui.horizontal(|ui| {
+        ui.add_sized(egui::vec2(40.0, button_size.y), egui::Label::new(label));
+        if ui.add(egui::Button::new("-").min_size(button_size)).clicked() {
+            *value = (*value - TX_FILTER_BUTTON_STEP_HZ).clamp(*range.start(), *range.end());
+        }
+        // Room left for "+" and the slider's own value box.
+        ui.spacing_mut().slider_width = (ui.available_width() - 140.0).clamp(150.0, 400.0);
+        let resp = ui.add(egui::Slider::new(value, range.clone()).step_by(10.0).suffix(" Hz"));
+        slider_wheel(ui, &resp, value, range.clone(), 10.0);
+        if ui.add(egui::Button::new("+").min_size(button_size)).clicked() {
+            *value = (*value + TX_FILTER_BUTTON_STEP_HZ).clamp(*range.start(), *range.end());
+        }
+    });
 }
 
 /// Monitor TX Audio's level, linear 0.0-1.0 (Settings -> TX's slider and
@@ -2783,7 +2817,9 @@ fn dispatch_controller_event(
         ControlId::EncoderBottom(i) => i * 3,
         ControlId::EncoderTop(i) => i * 3 + 1,
         ControlId::EncoderButton(i) => i * 3 + 2,
-        ControlId::Switch(i) => 20 + i,
+        // Clear of the encoders' numbers (a Custom controller has up to 8,
+        // 0-23; the G2 Ultra's 7 reached 20, Switch 0's old number).
+        ControlId::Switch(i) => 64 + i,
     } as u8;
     let binding = |kind, sensitivity| MidiBinding {
         event: MidiEventKind::ControlChange,
@@ -2855,6 +2891,9 @@ fn dispatch_controller_event(
         ControllerEvent::Turned(_, steps) if steps != 0 && KNOB_ACTIONS.contains(&action) => {
             let Some(now) = midi_knob_value(connected, action) else { return };
             let mut value = (now as i32 + steps).clamp(0, 127);
+            if controller::trace() {
+                eprintln!("controller trace: {action:?} at {now}, {steps:+} -> {value}");
+            }
             while value != now as i32 {
                 apply_midi_binding(
                     connected,
@@ -3032,34 +3071,56 @@ fn apply_midi_binding(
                 next_vfo_step(connected.vfo_step_hz, binding.action == MidiAction::VfoStepSizeUp);
         }
         MidiAction::BandUp | MidiAction::BandDown => {
-            let reachable: Vec<&'static Band> = BANDS
-                .iter()
-                .filter(|b| {
-                    (b.low_hz as u64) >= connected.device.frequency_min
-                        && b.high_hz as u64 <= connected.device.frequency_max
-                })
-                .collect();
-            if reachable.is_empty() {
-                return;
+            // The band buttons in order: the ham bands the radio reaches,
+            // Gen, then the transverters (REAL REQUEST: Band Up skipped
+            // Gen and the transverters).
+            enum Stop {
+                Band(&'static Band),
+                Gen,
+                Xvtr(usize),
             }
-            // No active XVTR check -- see the band-button loop's own
-            // comment on why current_band is suppressed while an XVTR is
-            // selected. If the current frequency doesn't land in any
-            // reachable band (e.g. an XVTR is active, or a custom
-            // frequency outside every band), there's no "current" band to
-            // step from -- just land on the first/last one, same
-            // direction sense as stepping off either end of the list.
-            let current_band_name =
-                if connected.active_xvtr.is_none() { band_for_frequency(dial_freq_hz).map(|b| b.name) } else { None };
-            let current_idx = current_band_name.and_then(|name| reachable.iter().position(|b| b.name == name));
+            let (fmin, fmax) = (connected.device.frequency_min, connected.device.frequency_max);
+            let mut stops: Vec<Stop> = BANDS
+                .iter()
+                .filter(|b| (b.low_hz as u64) >= fmin && b.high_hz as u64 <= fmax)
+                .map(Stop::Band)
+                .collect();
+            stops.push(Stop::Gen);
+            stops.extend(
+                connected
+                    .xvtrs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| xvtr_reachable(x, fmin, fmax))
+                    .map(|(i, _)| Stop::Xvtr(i)),
+            );
+            // Where we are: the active transverter, else the band the
+            // dial is in, else Gen -- as the band buttons light up.
+            let current_idx = stops.iter().position(|stop| match (stop, connected.active_xvtr.as_deref()) {
+                (Stop::Xvtr(i), Some(name)) => connected.xvtrs[*i].name == name,
+                (_, Some(_)) => false,
+                (Stop::Band(b), None) => band_for_frequency(dial_freq_hz).map(|c| c.name) == Some(b.name),
+                (Stop::Gen, None) => band_for_frequency(dial_freq_hz).is_none(),
+                (Stop::Xvtr(_), None) => false,
+            });
+            let n = stops.len();
             let next_idx = match (binding.action, current_idx) {
-                (MidiAction::BandUp, Some(i)) => (i + 1) % reachable.len(),
+                (MidiAction::BandUp, Some(i)) => (i + 1) % n,
                 (MidiAction::BandUp, None) => 0,
-                (MidiAction::BandDown, Some(i)) => (i + reachable.len() - 1) % reachable.len(),
-                (MidiAction::BandDown, None) => reachable.len() - 1,
+                (MidiAction::BandDown, Some(i)) => (i + n - 1) % n,
+                (MidiAction::BandDown, None) => n - 1,
                 _ => unreachable!(),
             };
-            apply_band(connected, reachable[next_idx]);
+            if !connected.vfo_a_lock {
+                match stops[next_idx] {
+                    Stop::Band(band) => apply_band(connected, band),
+                    Stop::Gen => apply_band(connected, &gen_band(fmin, fmax)),
+                    Stop::Xvtr(i) => {
+                        let xvtr = connected.xvtrs[i].clone();
+                        apply_xvtr_band(connected, &xvtr);
+                    }
+                }
+            }
         }
         MidiAction::FilterWidthUp | MidiAction::FilterWidthDown => {
             let current_width = connected.spectrum.width_hz();
@@ -8814,15 +8875,7 @@ impl eframe::App for HpsdrApp {
                         // default mode the first time (issue #4).
                         let mut selected_xvtr: Option<Xvtr> = None;
                         for xvtr in &connected.xvtrs {
-                            if xvtr.name.is_empty() {
-                                continue;
-                            }
-                            let offset = xvtr_rf_offset(xvtr);
-                            let if_low = xvtr.frequency_min_hz as i64 - offset;
-                            let if_high = xvtr.frequency_max_hz as i64 - offset;
-                            if if_low < connected.device.frequency_min as i64
-                                || if_high > connected.device.frequency_max as i64
-                            {
+                            if !xvtr_reachable(xvtr, connected.device.frequency_min, connected.device.frequency_max) {
                                 continue;
                             }
                             let selected = active_xvtr_name.as_deref() == Some(xvtr.name.as_str());
