@@ -25,6 +25,7 @@ mod datv;
 mod discovery_ui;
 mod freq_cal;
 mod dvbs2;
+mod eq_levels;
 mod iq_recorder;
 mod midi;
 mod midi_import;
@@ -16720,14 +16721,39 @@ impl eframe::App for HpsdrApp {
                                         });
                                         ui.separator();
                                     }
+                                    // Level bars (REAL REQUEST): the received
+                                    // audio while receiving, the mic while
+                                    // transmitting, whichever EQ is shown.
+                                    let shown_count = if connected.eq_tab_is_tx && connected.tx_handle.is_some() {
+                                        connected.tx_eq.band_count
+                                    } else {
+                                        connected.spectrum.eq().band_count
+                                    };
+                                    let levels = match &connected.tx_handle {
+                                        Some(tx) if connected.session.mox_active() => {
+                                            // The mic tap is before Mic Gain and
+                                            // the TX EQ: add them.
+                                            let mic_gain_db = 20.0 * connected.mic_gain.max(1e-6).log10();
+                                            let eq_gain = eq_levels::eq_gain(&connected.tx_eq, 48_000.0);
+                                            eq_levels_from_tap(
+                                                ui,
+                                                &tx.waveform_tap,
+                                                shown_count,
+                                                &|f| mic_gain_db + eq_gain(f),
+                                                "Levels: microphone, after Mic Gain and the TX equalizer",
+                                            )
+                                        }
+                                        _ => eq_levels_from_tap(
+                                            ui,
+                                            &connected.spectrum.waveform_out,
+                                            shown_count,
+                                            &|_| 0.0,
+                                            "Levels: received audio, after the RX equalizer",
+                                        ),
+                                    };
                                     if connected.eq_tab_is_tx && connected.tx_handle.is_some() {
                                         let mut eq = connected.tx_eq;
-                                        if render_equalizer_panel(
-                                            ui,
-                                            &mut connected.slider_scroll_accum,
-                                            "TX",
-                                            &mut eq,
-                                        ) {
+                                        if render_equalizer_panel(ui, "TX", &mut eq, Some(&levels)) {
                                             connected.tx_eq = eq;
                                             if let Some(tx) = &connected.tx_handle {
                                                 tx.set_eq(eq);
@@ -16736,12 +16762,7 @@ impl eframe::App for HpsdrApp {
                                         }
                                     } else {
                                         let mut eq = connected.spectrum.eq();
-                                        if render_equalizer_panel(
-                                            ui,
-                                            &mut connected.slider_scroll_accum,
-                                            "RX",
-                                            &mut eq,
-                                        ) {
+                                        if render_equalizer_panel(ui, "RX", &mut eq, Some(&levels)) {
                                             connected.spectrum.set_eq(eq);
                                             settings_changed = true;
                                         }
@@ -19747,15 +19768,103 @@ fn slider_wheel<T: egui::emath::Numeric>(
     changed
 }
 
+/// The Equalizer page's level bars (see eq_levels): what they measure, and
+/// each band's level, dBFS, in the layout on screen, plus the level of
+/// all of it for the Preamp column.
+struct EqLevels {
+    title: &'static str,
+    bands: Vec<f32>,
+    total: f32,
+}
+
+/// EqLevels for this frame from the newest audio in `tap` (48 kHz), each
+/// frequency first given `gain_db(f)`; bars fall slowly (eq_levels::fall),
+/// kept per tap. Asks for the next frame, so they keep moving.
+fn eq_levels_from_tap(
+    ui: &egui::Ui,
+    tap: &Arc<Mutex<VecDeque<f32>>>,
+    count: spectrum::EqBandCount,
+    gain_db: &dyn Fn(f32) -> f32,
+    title: &'static str,
+) -> EqLevels {
+    const RATE: f32 = 48_000.0;
+    let samples = peek_recent_samples(tap, eq_levels::FFT_SIZE);
+    let (bands, total) = eq_levels::measure(&samples, RATE, count, gain_db);
+    let id = egui::Id::unique(("eq_level_bars", Arc::as_ptr(tap) as usize));
+    let now = ui.input(|i| i.time);
+    let (mut shown, last) = ui.data(|d| d.get_temp::<(Vec<f32>, f64)>(id)).unwrap_or((Vec::new(), now));
+    let mut measured = bands;
+    measured.push(total);
+    eq_levels::fall(&mut shown, &measured, (now - last).max(0.0) as f32);
+    ui.data_mut(|d| d.insert_temp(id, (shown.clone(), now)));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    let total = shown.pop().unwrap_or(eq_levels::LEVEL_FLOOR_DB);
+    EqLevels { title, bands: shown, total }
+}
+
+/// One Equalizer column: a vertical gain slider (-12..15 dB, the scroll
+/// wheel 1 dB a notch) with `level` (dBFS) as a bar beside it, then its
+/// value and `name`. True if the gain changed.
+fn eq_column(ui: &mut egui::Ui, name: &str, gain: &mut i32, level: Option<f32>) -> bool {
+    const HEIGHT: f32 = 160.0;
+    const BAR_WIDTH: f32 = 8.0;
+    // Wide enough for "Preamp" and "16kHz"; the slider and bar centred.
+    const COLUMN_WIDTH: f32 = 52.0;
+    const GAP: f32 = 3.0;
+    let mut changed = false;
+    let thickness = ui.text_style_height(&egui::TextStyle::Body).max(ui.spacing().interact_size.y);
+    let row_width = thickness + if level.is_some() { GAP + BAR_WIDTH } else { 0.0 };
+    ui.allocate_ui_with_layout(egui::vec2(COLUMN_WIDTH, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.set_width(COLUMN_WIDTH);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.add_space(((COLUMN_WIDTH - row_width) / 2.0).max(0.0));
+            ui.spacing_mut().slider_width = HEIGHT;
+            let resp = ui.add(egui::Slider::new(gain, -12..=15).vertical().show_value(false));
+            changed |= resp.changed();
+            changed |= slider_wheel(ui, &resp, gain, -12..=15, 1.0);
+            if let Some(db) = level {
+                let (rect, bar) = ui.allocate_exact_size(egui::vec2(BAR_WIDTH, resp.rect.height()), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+                let floor = eq_levels::LEVEL_FLOOR_DB;
+                let frac = ((db - floor) / -floor).clamp(0.0, 1.0);
+                if frac > 0.0 {
+                    let top = rect.bottom() - frac * rect.height();
+                    let color = if db > -3.0 {
+                        egui::Color32::from_rgb(255, 60, 60)
+                    } else if db > -12.0 {
+                        egui::Color32::from_rgb(230, 200, 40)
+                    } else {
+                        egui::Color32::from_rgb(60, 190, 90)
+                    };
+                    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left(), top), rect.max), 2.0, color);
+                }
+                bar.on_hover_text(if db > floor { format!("{db:.0} dBFS") } else { "Silent".to_string() });
+            }
+        });
+        ui.label(format!("{:+}", *gain));
+        ui.label(name);
+    });
+    changed
+}
+
 /// Shared RX/TX graphic-EQ panel -- see spectrum::EqualizerParams's doc
 /// comment for the two band layouts. `side_label` is just the checkbox
 /// wording ("RX"/"TX"); range/step (-12..15dB, step 1) matches piHPSDR's
-/// own equalizer_menu.c exactly. Mutates `eq` in place and returns
-/// whether anything changed, so every call site can decide how to push
-/// the result back (SpectrumHandle::set_eq / TxHandle::set_eq) and mark
-/// its own dirty flag -- same "mutate a local copy, write back on
-/// change" shape as the rest of this file's Settings panels.
-fn render_equalizer_panel(ui: &mut egui::Ui, scroll_accum: &mut f32, side_label: &str, eq: &mut spectrum::EqualizerParams) -> bool {
+/// own equalizer_menu.c exactly. The gains are vertical sliders, a
+/// column each, as a graphic equalizer's (REAL REQUEST), with `levels`
+/// beside them. Mutates `eq` in place and returns whether anything
+/// changed, so every call site can decide how to push the result back
+/// (SpectrumHandle::set_eq / TxHandle::set_eq) and mark its own dirty
+/// flag -- same "mutate a local copy, write back on change" shape as the
+/// rest of this file's Settings panels.
+fn render_equalizer_panel(
+    ui: &mut egui::Ui,
+    side_label: &str,
+    eq: &mut spectrum::EqualizerParams,
+    levels: Option<&EqLevels>,
+) -> bool {
     let mut changed = false;
     if ui.checkbox(&mut eq.enabled, format!("Enable {side_label} Equalizer")).changed() {
         changed = true;
@@ -19775,38 +19884,29 @@ fn render_equalizer_panel(ui: &mut egui::Ui, scroll_accum: &mut f32, side_label:
             changed = true;
         }
     });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label("Preamp:");
-        if scroll_slider_i32(ui, scroll_accum, &mut eq.preamp_db, -12..=15, 1, " dB") {
-            changed = true;
-        }
-    });
-    match eq.band_count {
-        spectrum::EqBandCount::Three => {
-            const LABELS: [&str; 3] = ["Low", "Mid", "High"];
-            for (label, gain) in LABELS.iter().zip(eq.bands_3_db.iter_mut()) {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{label}:"));
-                    if scroll_slider_i32(ui, scroll_accum, gain, -12..=15, 1, " dB") {
-                        changed = true;
-                    }
-                });
-            }
-        }
-        spectrum::EqBandCount::Ten => {
-            const LABELS: [&str; 10] =
-                ["32Hz", "63Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz"];
-            for (label, gain) in LABELS.iter().zip(eq.bands_10_db.iter_mut()) {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{label}:"));
-                    if scroll_slider_i32(ui, scroll_accum, gain, -12..=15, 1, " dB") {
-                        changed = true;
-                    }
-                });
-            }
-        }
+    if let Some(l) = levels {
+        ui.weak(l.title);
     }
+    ui.add_space(6.0);
+    const LABELS_3: [&str; 3] = ["Low", "Mid", "High"];
+    const LABELS_10: [&str; 10] = ["32Hz", "63Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz"];
+    // Laid out for the band count shown this frame, and levels measured
+    // for it: a click on 3-Band/10-Band above shows next frame.
+    let (labels, gains): (&[&str], &mut [i32]) = match eq.band_count {
+        spectrum::EqBandCount::Three => (&LABELS_3, &mut eq.bands_3_db),
+        spectrum::EqBandCount::Ten => (&LABELS_10, &mut eq.bands_10_db),
+    };
+    let band_levels = levels.filter(|l| l.bands.len() == gains.len());
+    egui::ScrollArea::horizontal().id_salt("eq_columns").show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            changed |= eq_column(ui, "Preamp", &mut eq.preamp_db, band_levels.map(|l| l.total));
+            ui.separator();
+            for (i, (name, gain)) in labels.iter().zip(gains.iter_mut()).enumerate() {
+                changed |= eq_column(ui, name, gain, band_levels.map(|l| l.bands[i]));
+            }
+        });
+    });
     changed
 }
 
@@ -21928,7 +22028,14 @@ fn render_extra_receiver_settings(ui: &mut egui::Ui, rx: &Arc<Mutex<ExtraReceive
             // transmit, see render_equalizer_panel's doc comment.
             ui.strong("Equalizer");
             let mut eq = rx.spectrum.eq();
-            if render_equalizer_panel(ui, &mut rx.slider_scroll_accum, "RX", &mut eq) {
+            let levels = eq_levels_from_tap(
+                ui,
+                &rx.spectrum.waveform_out,
+                eq.band_count,
+                &|_| 0.0,
+                "Levels: received audio, after the RX equalizer",
+            );
+            if render_equalizer_panel(ui, "RX", &mut eq, Some(&levels)) {
                 rx.spectrum.set_eq(eq);
                 rx.settings_dirty.store(true, Ordering::Relaxed);
             }

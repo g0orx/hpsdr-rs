@@ -31,6 +31,30 @@ doesn't affect them, or each other.
 - **Preamp** -- an overall gain applied on top of the individual bands.
 - Each band slider: **-12 to 15 dB**.
 
+The Preamp and each band are a column, as on a hi-fi graphic equalizer: a
+vertical slider (drag it, or use the scroll wheel, 1 dB a notch), its gain
+in dB underneath, then the band's name.
+
+## Level bars
+
+Beside each slider, a bar shows how much audio there is in that band, so
+you can see where the audio sits and what each slider acts on. The bar by
+**Preamp** is all the audio together. The bars go from -80 dBFS at the
+bottom to 0 dBFS (full scale) at the top: green, yellow above -12 dBFS and
+red above -3 dBFS. Hover over one for its level. They rise at once and
+fall slowly, so speech peaks are easy to read.
+
+What they measure depends on whether you're transmitting, not on which
+equalizer (RX or TX) is shown:
+
+- **Receiving**: the received audio, after the RX equalizer and before
+  **AF Gain**, so the volume doesn't move them.
+- **Transmitting**: the microphone (or whichever TX audio source is in
+  use), after **Mic Gain** and the TX equalizer.
+
+Both are measured after the equalizer, so raising a slider raises its
+band's bar. A line above the sliders says which you're seeing.
+
 Switching between 3-Band and 10-Band keeps each mode's own dialed-in gains
 independently -- flipping back and forth doesn't lose either set.
 
