@@ -23295,6 +23295,38 @@ fn wgpu_present_mode() -> eframe::wgpu::PresentMode {
     }
 }
 
+/// Sets `vblank_mode=0` for Mesa, so OpenGL presents don't wait for the
+/// compositor either: wgpu_present_mode's AutoNoVsync only reaches
+/// Vulkan. wgpu's OpenGL backend on Linux offers only Fifo (AutoNoVsync
+/// falls back to it) and never sets EGL's swap interval, so Mesa's
+/// default of 1 stays, and on Wayland each present waits for the
+/// compositor's frame callback.
+///
+/// REAL REPORT (2027-01-02, Raspberry Pi 5, which draws with OpenGL --
+/// see wgpu_backends -- compact layout): with Settings open, a click on
+/// the full-screen main window hid Settings behind it and hpsdr-rs froze,
+/// the 2026-11-16 hang again. gdb: the UI thread in Settings' immediate
+/// viewport, wgpu_hal::gles::egl::Surface::present ->
+/// wl_display_dispatch_queue, waiting for a frame callback the
+/// compositor never sends a hidden window. CONFIRMED: vblank_mode=0
+/// fixed it (Mesa's driconf switch, read by its Wayland and X11 EGL/GLX
+/// code for the default swap interval).
+///
+/// Linux only, as AutoNoVsync; not if vblank_mode is set already, or
+/// HPSDR_PRESENT_MODE asks for vsync (`vsync`, `fifo`).
+fn disable_mesa_vsync() {
+    if !cfg!(target_os = "linux") || std::env::var_os("vblank_mode").is_some() {
+        return;
+    }
+    if matches!(std::env::var("HPSDR_PRESENT_MODE").as_deref(), Ok("vsync") | Ok("fifo")) {
+        return;
+    }
+    // Before any thread that reads the environment starts.
+    unsafe {
+        std::env::set_var("vblank_mode", "0");
+    }
+}
+
 /// Library log messages (eframe, egui, wgpu, winit use the `log` crate)
 /// printed to stderr -- so on Windows, to hpsdr-rs.log -- when HPSDR_LOG
 /// is set: `HPSDR_LOG=eframe=trace` for one crate at a level, or just a
@@ -23438,18 +23470,20 @@ fn main() -> eframe::Result<()> {
     sound_server::init();
     // After the redirect, so on Windows its output lands in the log too.
     init_env_logger();
+    disable_mesa_vsync();
     // Which build this is and which diagnostic switches it can see, so a
     // log answers both (REAL REPORT: a Windows test's log had no sign of
     // HPSDR_LOG, and no way to tell whether the switch hadn't reached the
     // program or the build predated it).
     let env = |name: &str| std::env::var(name).unwrap_or_else(|_| "unset".to_string());
     eprintln!(
-        "hpsdr-rs {} ({}): HPSDR_LOG={} HPSDR_PRESENT_MODE={} WGPU_BACKEND={} (drawing with {:?})",
+        "hpsdr-rs {} ({}): HPSDR_LOG={} HPSDR_PRESENT_MODE={} WGPU_BACKEND={} vblank_mode={} (drawing with {:?})",
         env!("CARGO_PKG_VERSION"),
         env!("HPSDR_GIT_COMMIT"),
         env("HPSDR_LOG"),
         env("HPSDR_PRESENT_MODE"),
         env("WGPU_BACKEND"),
+        env("vblank_mode"),
         wgpu_backends(),
     );
 

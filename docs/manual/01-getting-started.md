@@ -92,7 +92,7 @@ PowerShell before `hpsdr-rs`:
 |---|---|
 | `HPSDR_FORCE_X11=1` | Linux: use X11 (through XWayland) instead of native Wayland, e.g. so [window positions](16-settings-spectrum.md#window-sizes) are restored. |
 | `WGPU_BACKEND` | The graphics API: `vulkan`, `gl`, `dx12` or `metal`. |
-| `HPSDR_PRESENT_MODE` | How frames reach the screen: `novsync` (the default on Linux), `vsync` (elsewhere), `fifo`, `mailbox` or `immediate`. |
+| `HPSDR_PRESENT_MODE` | How frames reach the screen: `novsync` (the default on Linux), `vsync` (elsewhere), `fifo`, `mailbox` or `immediate`. On Linux, unless it's `vsync` or `fifo`, hpsdr-rs also sets Mesa's `vblank_mode=0` (if you haven't set it), so OpenGL, which the Raspberry Pi draws with, doesn't wait for the screen either. |
 | `HPSDR_LOG` | Messages from the libraries hpsdr-rs uses, at `error`, `warn`, `info`, `debug` or `trace`, or for one library, e.g. `HPSDR_LOG=eframe=trace`. |
 | `HPSDR_MIC_TRACE=1` | The radio's own mic, once a second: how many samples arrived, their peak and average level, whether Mic Boost is on and, on Protocol 2, the mic bits last sent to the radio. Shows whether the radio's mic is reaching hpsdr-rs at all, and whether Mic Boost changes it. |
 | `HPSDR_TXEND_TRACE=1` | Transmit timings, for finding a problem there: the end of each transmission, and on Protocol 2 a `tx timing` line every second (packets sent, late sends, and whether the radio ran short). |
