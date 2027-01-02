@@ -4844,6 +4844,12 @@ struct ConnectedState {
     /// Windows 11): discovered and started, then an empty spectrum and no
     /// hint why -- Windows Firewall was the suspect.
     no_rx_data_since: Option<Instant>,
+    /// RadioSession::received_packets as last seen, for no_rx_data_since:
+    /// the count standing still after data had come is the stream
+    /// stopping mid-session. REAL REPORT (2027-01, v0.19.0): a minute
+    /// without a network, and the warning never showed, as it only
+    /// looked at whether anything had ever arrived.
+    rx_packets_seen: u64,
     /// When the last rise was logged (at most every 5 s).
     stutter_logged_at: Option<Instant>,
     /// Settings -> About's link statistics: counted from here (connect,
@@ -6728,6 +6734,7 @@ fn connect_to_device(device: Device, cfg: &Config, powered: bool) -> Result<Conn
                 stutter_seen: (0, 0),
                 stutter_warning_until: None,
                 no_rx_data_since: None,
+                rx_packets_seen: 0,
                 stutter_logged_at: None,
                 stutter_since: Instant::now(),
                 stutter_base: (0, 0, 0),
@@ -11377,7 +11384,14 @@ impl eframe::App for HpsdrApp {
                                 connected.device.board,
                                 Boards::Ozy | Boards::Rx888 | Boards::RtlSdr | Boards::MsiSdr | Boards::Pluto
                             );
-                        if network_radio && connected.session.received_packets.load(Ordering::Relaxed) == 0 {
+                        // None yet, or none since last frame (the stream
+                        // stopped). Not while powered off, when there's
+                        // nothing to expect.
+                        let rx_packets = connected.session.received_packets.load(Ordering::Relaxed);
+                        let had_rx_data = rx_packets > 0;
+                        let rx_data_stalled = rx_packets == connected.rx_packets_seen;
+                        connected.rx_packets_seen = rx_packets;
+                        if network_radio && connected.session.is_powered() && rx_data_stalled {
                             connected.no_rx_data_since.get_or_insert_with(Instant::now);
                         } else {
                             connected.no_rx_data_since = None;
@@ -11399,6 +11413,13 @@ impl eframe::App for HpsdrApp {
                             // subnet (see Device::off_subnet) is the cause
                             // before any firewall.
                             let hover = match discovery::off_subnet_advice(&connected.device) {
+                                // It was coming, and stopped.
+                                _ if had_rx_data => "Receive data from the radio has stopped.\n\n\
+                                 Usually the network: check the cable or Wi-Fi, and that the \
+                                 radio is still on. hpsdr-rs keeps trying, and the radio starts \
+                                 again by itself once the network is back -- no need to restart \
+                                 hpsdr-rs."
+                                    .to_string(),
                                 Some((_, long)) => format!(
                                     "The radio was found, but none of its receive data is arriving.\n\n{long}"
                                 ),

@@ -10,6 +10,7 @@
 
 ## Fixes
 
+- **The radio comes back after a network outage**: with the network gone for a while (the cable out and Wi-Fi off, say), hpsdr-rs used to lose the radio for good: the first failed send ended the thread that talks to the radio, the radio's watchdog stopped it, and only restarting hpsdr-rs brought it back, while a TCI client still saw an open connection with nothing coming. Now every stream to and from the radio carries on through network errors, and logs them (the first, then every 10 seconds, and when it works again). A Protocol 2 radio starts again as soon as the packets reach it; a Protocol 1 radio is started again every 3 seconds until data comes. **No data from the radio** now also shows when data stops mid-session, not only when none ever came.
 - **Raspberry Pi: hang with Settings open**: in the compact (full-screen) layout, with Settings open, a click on the main window (the spectrum, say) hid Settings behind it and hpsdr-rs froze. Drawing with OpenGL, as the Pi does, each frame waited for the screen to be ready for the hidden Settings window, which never came. hpsdr-rs now sets Mesa's `vblank_mode=0` on Linux, so it doesn't wait (unless you've set `vblank_mode` yourself, or `HPSDR_PRESENT_MODE=vsync`).
 
 ## Equalizer
