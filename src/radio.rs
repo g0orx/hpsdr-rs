@@ -2650,6 +2650,10 @@ fn start_protocol1(
     let sender_hl2_io_board = Arc::clone(&hl2_io_board);
     let sender_rx_frequency = Arc::clone(&rx_frequency_hz);
     let sender_powered = Arc::clone(&powered);
+    // Counted by receiver_loop; sender_loop watches it to start the radio
+    // again when data stops (see StallWatch).
+    let received_packets = Arc::new(AtomicU64::new(0));
+    let sender_received_packets = Arc::clone(&received_packets);
     let sender_thread = thread::spawn(move || {
         sender_loop(
             sender_socket,
@@ -2693,6 +2697,7 @@ fn start_protocol1(
             sender_charly25_preamp2,
             sender_hl2_io_board,
             sender_rx_frequency,
+            sender_received_packets,
             sender_powered,
             sender_stop,
         );
@@ -2718,7 +2723,6 @@ fn start_protocol1(
     let receiver_hl2_io_board = Arc::clone(&hl2_io_board);
     let lost_packets = Arc::new(AtomicU64::new(0));
     let receiver_lost_packets = Arc::clone(&lost_packets);
-    let received_packets = Arc::new(AtomicU64::new(0));
     let receiver_received_packets = Arc::clone(&received_packets);
     let receiver_thread = thread::spawn(move || {
         receiver_loop(
@@ -6463,6 +6467,9 @@ fn sender_loop(
     // and transverter included).
     hl2_io_board: Arc<Hl2IoBoardShared>,
     rx_frequency_hz: Arc<AtomicU64>,
+    // receiver_loop's count of IQ packets: watched by a StallWatch, to
+    // start the radio again when they stop coming.
+    received_packets: Arc<AtomicU64>,
     // See RadioSession::powered: watched for changes as diversity_enabled
     // is -- off sends Stop and then nothing, on replays the
     // preconfig+Start burst.
@@ -6470,6 +6477,8 @@ fn sender_loop(
     stop: Arc<AtomicBool>,
 ) {
     let mut seq: u32 = 0;
+    let mut send_log = NetErrorLog::new("P1: sending to the radio");
+    let mut stall = StallWatch::new(received_packets.load(Ordering::Relaxed), Instant::now());
     let mut ozy_command: u8 = 1;
     let mut current_receiver: u8 = 0;
     let mut rx_audio_pacer = RxAudioPacer::new();
@@ -6534,6 +6543,7 @@ fn sender_loop(
                     mic_ptt_on_tip.load(Ordering::Relaxed),
                 );
                 next_send = Instant::now(); // resync pacing after the burst
+                stall.reset(next_send);
             } else {
                 // Power off: Stop, as RadioSession::send_stop_command.
                 let mut stop_pkt = [0u8; 64];
@@ -6553,6 +6563,44 @@ fn sender_loop(
             tx_iq.lock().unwrap().clear();
             thread::sleep(Duration::from_millis(20));
             continue;
+        }
+
+        // Data stopped (the network went, and the radio's watchdog
+        // stopped it -- see NetErrorLog): start it again as Power on
+        // does, Stop first in case it's still running. Every
+        // RX_DATA_STALL_AFTER until data comes back; while the network is
+        // still gone these sends just fail.
+        let now = Instant::now();
+        if stall.check(received_packets.load(Ordering::Relaxed), now) {
+            eprintln!(
+                "radio: P1: no data from the radio for {:.0} s, starting it again",
+                stall.stalled_for(now).as_secs_f64()
+            );
+            let mut stop_pkt = [0u8; 64];
+            stop_pkt[0] = 0xEF;
+            stop_pkt[1] = 0xFE;
+            stop_pkt[2] = 0x04;
+            stop_pkt[3] = 0x00;
+            let _ = socket.send(&stop_pkt);
+            let receivers_fallback = (active_receiver_count.load(Ordering::Relaxed) as u8).max(1);
+            let _ = p1_send_preconfig_and_start(
+                &socket,
+                ps_wire_total,
+                receivers_fallback,
+                frequency_hz.load(Ordering::Relaxed),
+                sample_rate.load(Ordering::Relaxed),
+                is_hermes_lite,
+                rx_attenuation.load(Ordering::Relaxed) as u8,
+                ps_tx_attenuation.load(Ordering::Relaxed) as u8,
+                num_adcs,
+                diversity_enabled.load(Ordering::Relaxed),
+                puresignal_enabled.load(Ordering::Relaxed),
+                &tx_iq,
+                mic_ptt_enabled.load(Ordering::Relaxed),
+                mic_bias_enabled.load(Ordering::Relaxed),
+                mic_ptt_on_tip.load(Ordering::Relaxed),
+            );
+            next_send = Instant::now(); // resync pacing after the burst
         }
 
         let now_diversity_enabled = diversity_enabled.load(Ordering::Relaxed);
@@ -6594,6 +6642,7 @@ fn sender_loop(
             );
             last_diversity_enabled = now_diversity_enabled;
             next_send = Instant::now(); // resync pacing after the burst
+            stall.reset(next_send);
         }
 
         // See RadioSession::puresignal_enabled's doc comment -- an
@@ -6634,6 +6683,7 @@ fn sender_loop(
             );
             last_puresignal_enabled = now_puresignal_enabled;
             next_send = Instant::now(); // resync pacing after the burst
+            stall.reset(next_send);
         }
 
         let current_rate = sample_rate.load(Ordering::Relaxed);
@@ -6798,9 +6848,9 @@ fn sender_loop(
             hl2_iob_cc,
         );
 
-        if socket.send(&packet).is_err() {
-            break; // socket closed or radio gone; let the thread exit
-        }
+        // A failed send (e.g. the network is gone) is logged and the
+        // loop carries on: see NetErrorLog.
+        send_log.check(socket.send(&packet));
 
         seq = seq.wrapping_add(1);
 
@@ -6959,6 +7009,7 @@ fn p2_rx_audio_loop(
     powered: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
+    let mut send_log = NetErrorLog::new("P2: sending RX audio to the radio");
     let mut seq: u32 = 0;
     let interval = Duration::from_secs_f64(P2_AUDIO_SAMPLES_PER_FRAME as f64 / P2_AUDIO_RATE_HZ);
     let mut next_send = Instant::now();
@@ -6986,10 +7037,7 @@ fn p2_rx_audio_loop(
         if cw_tx {
             let mut p = [0u8; P2_AUDIO_PACKET_SIZE];
             p[0..4].copy_from_slice(&seq.to_be_bytes());
-            if let Err(e) = socket.send_to(&p, (radio_ip, P2_AUDIO_PORT)) {
-                eprintln!("radio: RX audio socket.send_to failed, stopping RX audio streaming: {e}");
-                return;
-            }
+            send_log.check(socket.send_to(&p, (radio_ip, P2_AUDIO_PORT)));
             seq = seq.wrapping_add(1);
             pace_audio(&socket, &mut next_send, interval, &stop, mox_on);
             // No cushion is built while sending silence -- a real RX
@@ -7020,10 +7068,7 @@ fn p2_rx_audio_loop(
                 // approach as p2_tx_iq_loop's own warm-up).
                 let mut p = [0u8; P2_AUDIO_PACKET_SIZE];
                 p[0..4].copy_from_slice(&seq.to_be_bytes());
-                if let Err(e) = socket.send_to(&p, (radio_ip, P2_AUDIO_PORT)) {
-                    eprintln!("radio: RX audio socket.send_to failed, stopping RX audio streaming: {e}");
-                    return;
-                }
+                send_log.check(socket.send_to(&p, (radio_ip, P2_AUDIO_PORT)));
                 seq = seq.wrapping_add(1);
                 pace_audio(&socket, &mut next_send, interval, &stop, mox_on);
                 continue;
@@ -7031,10 +7076,9 @@ fn p2_rx_audio_loop(
         }
 
         let packet = p2_audio_packet(seq, &rx_audio_to_radio, RADIO_AUDIO_SWAP.load(Ordering::Relaxed));
-        if let Err(e) = socket.send_to(&packet, (radio_ip, P2_AUDIO_PORT)) {
-            eprintln!("radio: RX audio socket.send_to failed, stopping RX audio streaming: {e}");
-            return; // socket closed or radio gone; stop this thread
-        }
+        // A failed send is logged and the loop carries on (it used to
+        // end this thread): see NetErrorLog.
+        send_log.check(socket.send_to(&packet, (radio_ip, P2_AUDIO_PORT)));
         seq = seq.wrapping_add(1);
 
         pace_audio(&socket, &mut next_send, interval, &stop, mox_on);
@@ -7090,8 +7134,9 @@ fn receiver_loop(
     // SWR 1.1-1.9 while an external wattmeter read a steady 5.0W).
     let mut fwd_acc: u32 = 0;
     let mut rev_acc: u32 = 0;
+    let mut recv_log = NetErrorLog::new("P1: receiving from the radio");
     while !stop.load(Ordering::Relaxed) {
-        match socket.recv(&mut buf) {
+        match recv_log.pass(socket.recv(&mut buf)) {
             Ok(n) if n == PACKET_SIZE => {
                 if buf[0] == 0xEF && buf[1] == 0xFE && buf[2] == 0x01 && buf[3] == EP_IQ_DATA {
                     received_packets.fetch_add(1, Ordering::Relaxed);
@@ -7151,7 +7196,13 @@ fn receiver_loop(
             {
                 continue
             }
-            Err(_) => break,
+            // Anything else (e.g. the network gone, or an ICMP error from
+            // the radio's address) used to end this thread: logged, and
+            // tried again shortly -- see NetErrorLog.
+            Err(e) => {
+                recv_log.error(&e);
+                thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 }
@@ -8201,6 +8252,9 @@ fn start_protocol2(
     // See RadioSession::powered.
     let powered = Arc::new(AtomicBool::new(settings.powered));
     let sender_powered = Arc::clone(&powered);
+    // Counted by p2_receiver_loop; p2_sender_loop logs when it stops.
+    let received_packets = Arc::new(AtomicU64::new(0));
+    let sender_received_packets = Arc::clone(&received_packets);
     let sender_thread = thread::spawn(move || {
         p2_sender_loop(
             sender_socket,
@@ -8238,6 +8292,7 @@ fn start_protocol2(
             sender_filter_board,
             sender_diversity_enabled,
             sender_powered,
+            sender_received_packets,
             sender_stop,
         );
     });
@@ -8295,7 +8350,6 @@ fn start_protocol2(
     let receiver_puresignal_enabled = Arc::clone(&puresignal_enabled);
     let lost_packets = Arc::new(AtomicU64::new(0));
     let receiver_lost_packets = Arc::clone(&lost_packets);
-    let received_packets = Arc::new(AtomicU64::new(0));
     let receiver_received_packets = Arc::clone(&received_packets);
     let receiver_thread = thread::spawn(move || {
         p2_receiver_loop(
@@ -9234,8 +9288,15 @@ fn p2_sender_loop(
     // run bit clear (as RadioSession::send_stop_command), then nothing;
     // on: the normal packets, whose run bit starts the radio again.
     powered: Arc<AtomicBool>,
+    // p2_receiver_loop's packet count: only logged when it stops. Nothing
+    // else is needed to start the radio again: as Power on, the packets
+    // this loop keeps sending have the run bit set.
+    received_packets: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 ) {
+    let mut send_log = NetErrorLog::new("P2: sending to the radio");
+    let mut stall = StallWatch::new(received_packets.load(Ordering::Relaxed), Instant::now());
+    let mut stall_logged = false;
     let mut general_seq: u32 = 0;
     let mut ddc_seq: u32 = 0;
     let mut tx_seq: u32 = 0;
@@ -9299,12 +9360,27 @@ fn p2_sender_loop(
             // On: send everything at once, rather than at the next
             // keepalive.
             next_keepalive = Instant::now();
+            stall.reset(next_keepalive);
             last_powered = now_powered;
         }
         if !now_powered {
             hp_request.store(false, Ordering::Relaxed);
             thread::sleep(Duration::from_millis(20));
             continue;
+        }
+        let count = received_packets.load(Ordering::Relaxed);
+        let now = Instant::now();
+        if stall.check(count, now) {
+            if !stall_logged {
+                eprintln!(
+                    "radio: P2: no data from the radio for {:.0} s; still sending, so it starts again when it can",
+                    stall.stalled_for(now).as_secs_f64()
+                );
+                stall_logged = true;
+            }
+        } else if stall_logged && stall.stalled_for(now) < RX_DATA_STALL_AFTER {
+            eprintln!("radio: P2: data from the radio again");
+            stall_logged = false;
         }
         let due_for_keepalive = Instant::now() >= next_keepalive;
         let reactive_hp = hp_request.swap(false, Ordering::Relaxed);
@@ -9497,9 +9573,11 @@ fn p2_sender_loop(
                 (&hp[..], P2_HIGH_PRIORITY_PORT),
             ];
 
+            // A failed send (e.g. the network is gone) is logged and the
+            // loop carries on: see NetErrorLog. Used to end this thread.
             for (packet, port) in sends {
-                if socket.send_to(packet, (radio_ip, port)).is_err() {
-                    return; // socket closed or radio gone; stop this thread
+                if !send_log.check(socket.send_to(packet, (radio_ip, port))) {
+                    break;
                 }
             }
 
@@ -9533,9 +9611,7 @@ fn p2_sender_loop(
                     is_orion2.then_some(rx2_freq_hz),
                     puresignal_enabled.load(Ordering::Relaxed),
                 );
-            if socket.send_to(&hp, (radio_ip, P2_HIGH_PRIORITY_PORT)).is_err() {
-                return;
-            }
+            send_log.check(socket.send_to(&hp, (radio_ip, P2_HIGH_PRIORITY_PORT)));
             hp_seq = hp_seq.wrapping_add(1);
         }
     }
@@ -9634,12 +9710,13 @@ fn p2_receiver_loop(
     let started = Instant::now();
     let mut no_iq_reported = false;
     let mut ports_heard: Vec<u16> = Vec::new();
+    let mut recv_log = NetErrorLog::new("P2: receiving from the radio");
     while !stop.load(Ordering::Relaxed) {
         if !no_iq_reported && started.elapsed() >= NO_RX_DATA_AFTER && !ddc_seen.contains(&true) {
             no_iq_reported = true;
             log_no_iq(&socket, &ports_heard);
         }
-        match socket.recv_from(&mut buf) {
+        match recv_log.pass(socket.recv_from(&mut buf)) {
             Ok((n, src)) => {
                 let port = src.port();
                 if ports_heard.len() < 16 && !ports_heard.contains(&port) {
@@ -9800,7 +9877,13 @@ fn p2_receiver_loop(
             {
                 continue
             }
-            Err(_) => break,
+            // Anything else (e.g. the network gone, or an ICMP error from
+            // the radio's address) used to end this thread: logged, and
+            // tried again shortly -- see NetErrorLog.
+            Err(e) => {
+                recv_log.error(&e);
+                thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 }
@@ -9808,6 +9891,121 @@ fn p2_receiver_loop(
 /// How long after Start with no receive data before it's reported
 /// (p2_receiver_loop's log, and the warning below the S-meter).
 pub const NO_RX_DATA_AFTER: Duration = Duration::from_secs(3);
+
+/// Errors on one of a network radio's streams, logged without flooding:
+/// the first, then at most every NET_ERROR_LOG_EVERY with a count, and
+/// once when it works again. The stream's thread carries on through
+/// them. REAL REPORT (2027-01, v0.19.0, a Pi with its cable out and
+/// Wi-Fi off for a minute): every sender thread ended on its first
+/// failed send ("network unreachable"), some without a word, the radio's
+/// watchdog stopped it, and nothing started it again when the network
+/// came back.
+pub(crate) struct NetErrorLog {
+    what: &'static str,
+    errors: u64,
+    last_logged: Option<Instant>,
+}
+
+const NET_ERROR_LOG_EVERY: Duration = Duration::from_secs(10);
+
+impl NetErrorLog {
+    /// `what`: the stream and direction, e.g. "P1: sending to the radio".
+    pub(crate) fn new(what: &'static str) -> Self {
+        NetErrorLog { what, errors: 0, last_logged: None }
+    }
+
+    pub(crate) fn error(&mut self, e: &io::Error) {
+        self.errors += 1;
+        if self.last_logged.is_none_or(|t| t.elapsed() >= NET_ERROR_LOG_EVERY) {
+            eprintln!("radio: {} failed ({e}), {} time(s); still trying", self.what, self.errors);
+            self.last_logged = Some(Instant::now());
+        }
+    }
+
+    pub(crate) fn ok(&mut self) {
+        if self.errors > 0 {
+            eprintln!("radio: {} working again, after {} failure(s)", self.what, self.errors);
+            self.errors = 0;
+            self.last_logged = None;
+        }
+    }
+
+    /// For a receive loop, which handles its own errors (a timeout isn't
+    /// one): `result` as it is, noting when it's Ok (see `ok`).
+    pub(crate) fn pass<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
+        if result.is_ok() {
+            self.ok();
+        }
+        result
+    }
+
+    /// `result`'s error, if any, logged; true if it was Ok.
+    pub(crate) fn check<T>(&mut self, result: io::Result<T>) -> bool {
+        match result {
+            Ok(_) => {
+                self.ok();
+                true
+            }
+            Err(e) => {
+                self.error(&e);
+                false
+            }
+        }
+    }
+}
+
+/// How long receive data may stop, once it has been coming, before the
+/// stream is taken to have stopped (see StallWatch).
+pub const RX_DATA_STALL_AFTER: Duration = Duration::from_secs(3);
+
+/// Watches a receive-packet count for data that has stopped: after it
+/// has changed at least once, `check` is true when it then stays the
+/// same for RX_DATA_STALL_AFTER, and again every RX_DATA_STALL_AFTER
+/// while it still does -- for Protocol 1's sender to start the radio
+/// again (Stop, then the preconfig+Start burst), as a radio's watchdog
+/// stops it when our packets stop reaching it (see NetErrorLog).
+pub(crate) struct StallWatch {
+    count: u64,
+    changed: Instant,
+    seen_data: bool,
+    last_fired: Option<Instant>,
+}
+
+impl StallWatch {
+    pub(crate) fn new(count: u64, now: Instant) -> Self {
+        StallWatch { count, changed: now, seen_data: false, last_fired: None }
+    }
+
+    /// Forget any stall so far: e.g. powered on again, or just restarted
+    /// on purpose (diversity, PureSignal), where a gap is expected.
+    pub(crate) fn reset(&mut self, now: Instant) {
+        self.changed = now;
+        self.last_fired = None;
+    }
+
+    pub(crate) fn check(&mut self, count: u64, now: Instant) -> bool {
+        if count != self.count {
+            self.count = count;
+            self.changed = now;
+            self.seen_data = true;
+            self.last_fired = None;
+            return false;
+        }
+        if !self.seen_data || now.duration_since(self.changed) < RX_DATA_STALL_AFTER {
+            return false;
+        }
+        if self.last_fired.is_some_and(|t| now.duration_since(t) < RX_DATA_STALL_AFTER) {
+            return false;
+        }
+        self.last_fired = Some(now);
+        true
+    }
+
+    /// How long the count has stayed the same.
+    pub(crate) fn stalled_for(&self, now: Instant) -> Duration {
+        now.duration_since(self.changed)
+    }
+}
 
 /// p2_receiver_loop: no receive data yet. See its `started` comment.
 fn log_no_iq(socket: &P2Socket, ports_heard: &[u16]) {
@@ -10099,6 +10297,7 @@ fn p2_tx_iq_loop(
     tx_iq: Arc<Mutex<VecDeque<f32>>>,
     stop: Arc<AtomicBool>,
 ) {
+    let mut send_log = NetErrorLog::new("P2: sending TX IQ to the radio");
     let mut tx_drain = TxDrain::new(tx_end);
     let mut seq: u32 = 0;
     let interval = Duration::from_secs_f64(P2_DUC_SAMPLES_PER_FRAME as f64 / P2_DUC_RATE_HZ);
@@ -10195,16 +10394,11 @@ fn p2_tx_iq_loop(
             p[0..4].copy_from_slice(&seq.to_be_bytes());
             (p, false)
         };
-        if let Err(e) = socket.send_to(&packet, (radio_ip, P2_TX_IQ_PORT)) {
-            // Previously silent -- this thread just exited here with no
-            // log at all, meaning a single transient send error (a full
-            // OS send buffer, a brief network blip) would permanently
-            // stop ALL further TX IQ for the rest of the session with
-            // zero indication why, indistinguishable from a real
-            // dropout with no clue left behind to tell them apart.
-            eprintln!("tx: DUC IQ socket.send_to failed, stopping TX IQ streaming: {e}");
-            return; // socket closed or radio gone; stop this thread
-        }
+        // A failed send (a full OS send buffer, a network blip, the
+        // network gone) is logged and the loop carries on. It used to end
+        // this thread, stopping all TX IQ for the rest of the session:
+        // see NetErrorLog.
+        send_log.check(socket.send_to(&packet, (radio_ip, P2_TX_IQ_PORT)));
         // The end of an over (MOX off) is padded with silence by design.
         if starved && mox_now {
             starved_packets_this_window += 1;
@@ -10310,6 +10504,32 @@ static P2_TX_FIFO_OVERRUNS: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(test)]
 mod tests {
+    /// Stalls only count once data has come; fire every
+    /// RX_DATA_STALL_AFTER while it stays stopped; new data clears it.
+    #[test]
+    fn stall_watch() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let s = |secs: f64| t0 + Duration::from_secs_f64(secs);
+        let mut w = super::StallWatch::new(0, t0);
+        // Never any data (e.g. radio not there): not a stall.
+        assert!(!w.check(0, s(10.0)));
+        assert!(!w.check(5, s(10.0)));
+        assert!(!w.check(5, s(12.9)));
+        assert!(w.check(5, s(13.0)));
+        assert!(!w.check(5, s(14.0)));
+        assert!(w.check(5, s(16.0)));
+        assert!((w.stalled_for(s(16.0)).as_secs_f64() - 6.0).abs() < 1e-9);
+        // Data again.
+        assert!(!w.check(6, s(17.0)));
+        assert!(!w.check(6, s(19.9)));
+        assert!(w.check(6, s(20.0)));
+        // Reset (powered on, a deliberate restart): the wait starts again.
+        w.reset(s(21.0));
+        assert!(!w.check(6, s(23.9)));
+        assert!(w.check(6, s(24.0)));
+    }
+
     use super::*;
 
     /// pace_tx: a block due in the past is sent at once, keeping the

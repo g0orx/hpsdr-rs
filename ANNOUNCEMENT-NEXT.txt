@@ -16,6 +16,8 @@ Transmit
   big minus and plus buttons, easy to set on a touch screen.
 
 Fixes
+- The radio comes back by itself after a network outage; before, it
+  was lost until hpsdr-rs was restarted.
 - Raspberry Pi: no more freeze when the main window is clicked with
   Settings open in the compact (full-screen) layout.
 

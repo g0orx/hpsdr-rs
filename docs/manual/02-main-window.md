@@ -806,6 +806,14 @@ Below the meter:
   network, such as Wi-Fi as well as a cable, or a VPN. For a Protocol 2
   radio the log says which of the radio's ports did answer. See
   [Quick Start: Found, but no signal](00-quick-start.md#found-but-no-signal).
+
+  It also shows when data that was coming stops for 3 seconds, for
+  example when the network goes (a cable out, Wi-Fi off). hpsdr-rs keeps
+  trying, and the radio starts again by itself once the network is back,
+  with no need to restart hpsdr-rs: a Protocol 2 radio as soon as the
+  packets hpsdr-rs keeps sending reach it, a Protocol 1 radio because
+  hpsdr-rs starts it again every 3 seconds until data comes. The log says
+  when sending or receiving failed, and when it works again.
 - **Settings...** opens the [Settings window](11-settings-network.md).
   When a tab doesn't all fit, scroll bars show at its right or bottom edge;
   on a touch screen, drag them or the page itself.
