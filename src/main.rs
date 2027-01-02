@@ -19901,7 +19901,11 @@ fn render_equalizer_panel(
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             changed |= eq_column(ui, "Preamp", &mut eq.preamp_db, band_levels.map(|l| l.total));
-            ui.separator();
+            // A divider as tall as the columns: ui.separator() in a row
+            // runs to the bottom of the window.
+            let height = ui.min_rect().height();
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, height), egui::Sense::hover());
+            ui.painter().vline(rect.center().x, rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
             for (i, (name, gain)) in labels.iter().zip(gains.iter_mut()).enumerate() {
                 changed |= eq_column(ui, name, gain, band_levels.map(|l| l.bands[i]));
             }
