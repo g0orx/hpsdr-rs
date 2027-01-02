@@ -15,6 +15,15 @@ Transmit
 - Settings -> TX -> TX filter: Low and High are now sliders with
   big minus and plus buttons, easy to set on a touch screen.
 
+Fixes
+- Raspberry Pi: no more freeze when the main window is clicked with
+  Settings open in the compact (full-screen) layout.
+
+Equalizer
+- Settings -> Equalizer: vertical sliders, with a level bar for each
+  band: the received audio while receiving, the microphone while
+  transmitting.
+
 Front-panel controllers
 - Custom controller: your own front panel on a Raspberry Pi's GPIO
   lines. Set how many encoders (single or dual, with or without push
